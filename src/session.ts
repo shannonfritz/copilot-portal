@@ -153,7 +153,8 @@ function decodeUnicodeEscapes(s: string): string {
 		// Already-normal text — only mop up stray \uXXXX escapes just in case.
 		return s.indexOf('\\u') === -1 ? s : s.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16)));
 	}
-	return s.replace(/\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])/g, (m, esc: string) => {
+	return s.replace(/\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])/g, (m, esc: string, offset: number) => {
+		if (isWindowsPathEscapeContext(s, offset, esc)) return m;
 		switch (esc[0]) {
 			case 'u': return String.fromCharCode(parseInt(esc.slice(1), 16));
 			case 'n': return '\n';
@@ -167,6 +168,15 @@ function decodeUnicodeEscapes(s: string): string {
 			default: return m;
 		}
 	});
+}
+
+function isWindowsPathEscapeContext(s: string, backslashOffset: number, esc: string): boolean {
+	// Only the single-letter JSON escapes can corrupt a Windows path:
+	// C:\tools -> tab, C:\new -> newline, C:\foo -> form-feed, etc.
+	if (!/^[nrtbf]$/.test(esc)) return false;
+	const tokenStart = Math.max(s.lastIndexOf(' ', backslashOffset), s.lastIndexOf('\t', backslashOffset), s.lastIndexOf('\n', backslashOffset), s.lastIndexOf('\r', backslashOffset)) + 1;
+	const token = s.slice(tokenStart, backslashOffset);
+	return /^[A-Za-z]:[\\/]/.test(`${token}\\`) || /^\\\\[^\\]+(\\[^\\]*)*$/.test(`${token}\\`);
 }
 function decodeUnicodeEscapesArr(arr: string[] | undefined): string[] | undefined {
 	return arr?.map(decodeUnicodeEscapes);

@@ -59,6 +59,48 @@ function CopyableTable({ children }: { children: React.ReactNode }) {
 	);
 }
 
+function CopyableCodeBlock({ children }: { children: React.ReactNode }) {
+	const preRef = useRef<HTMLPreElement>(null);
+	const [copied, setCopied] = useState(false);
+	const copyCode = () => {
+		const text = preRef.current?.textContent ?? '';
+		const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1500); };
+		if (navigator.clipboard) {
+			navigator.clipboard.writeText(text).then(done).catch(() => fallback());
+		} else {
+			fallback();
+		}
+		function fallback() {
+			const el = document.createElement('textarea');
+			el.value = text;
+			el.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
+			document.body.appendChild(el);
+			el.select();
+			document.execCommand('copy');
+			document.body.removeChild(el);
+			done();
+		}
+	};
+	return (
+		<div className="code-scroll" style={{ margin: '0.5em 0', position: 'relative' }}>
+			<pre ref={preRef} style={{ margin: 0, paddingRight: '2rem' }}>{children}</pre>
+			<button
+				type="button"
+				data-copy-button
+				onClick={copyCode}
+				className="rounded p-0.5 transition-opacity"
+				style={{ position: 'absolute', top: 2, right: 4, opacity: copied ? 0.8 : 0.3, color: 'inherit', lineHeight: 1, padding: '2px' }}
+				title="Copy code"
+			>
+				{copied
+					? <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+					: <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 01-2-2V4c0-1.1.9-2 2-2h9c1.1 0 2 .9 2 2v1" /></svg>
+				}
+			</button>
+		</div>
+	);
+}
+
 // pre and table need React wrappers for the .code-scroll div — CSS alone can't inject a parent element.
 // p, th, and a need inline styles to unconditionally beat Tailwind Typography's generated rules.
 // Everything else (ul, ol, blockquote, headings, etc.) is handled by styles.css .prose rules.
@@ -66,11 +108,7 @@ const mdComponents: ComponentProps<typeof Markdown>['components'] = {
 	p: ({ children }) => (
 		<p style={{ marginTop: '0.6em', marginBottom: '0.6em' }}>{children}</p>
 	),
-	pre: ({ children }) => (
-		<div className="code-scroll" style={{ margin: '0.5em 0' }}>
-			<pre style={{ margin: 0 }}>{children}</pre>
-		</div>
-	),
+	pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
 	table: ({ children }) => <CopyableTable>{children}</CopyableTable>,
 	th: ({ children }) => (
 		<th style={{ textAlign: 'left', background: 'var(--subtle-bg)', fontWeight: 600, color: 'var(--text-bright)' }}>{children}</th>
@@ -272,6 +310,7 @@ interface PortalInfo {
 	login: string;
 	defaultCwd?: string;
 	lanUrl?: string;
+	cliConnected?: boolean;
 	models: Array<{ id: string; name: string; contextWindow?: number; vision?: boolean; reasoning?: boolean; premium?: boolean; multiplier?: number; priceCategory?: string }>;
 }
 

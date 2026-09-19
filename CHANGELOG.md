@@ -19,6 +19,13 @@ All notable changes to Copilot Portal are documented here.
 ### 🔄 Reconnect fidelity
 - **`ask_user` prompts no longer arrive alone** — returning to a backgrounded tab paused at a question showed the prompt but none of the reasoning or agent messages before it. The history replay is now adopted when a turn is paused at an `ask_user`, instead of being rejected as a lagging read.
 
+### 📝 Rendering
+- **Copy code fences** *(rc.3)* — fenced code blocks now get the same top-right copy button as tables, copying only the rendered code text.
+- **Windows paths stay literal** *(rc.3)* — ask-user/replayed text no longer decodes `\t`, `\n`, or `\f` inside Windows path-looking strings as tabs/newlines/form-feeds, so paths like `C:\tools\new\file.txt` remain intact.
+
+### 🔗 SDK
+- **CLI + SDK updated** *(rc.3)* — bundled `@github/copilot` bumped to 1.0.86 and `@github/copilot-sdk` to 1.0.14, matching npm latest for the container image.
+
 ### 🔧 Stability
 - **In-app Restart now reconciles dependencies** — the portal's Restart button relaunches through the launcher, bypassing `start-portal.cmd` and its dependency check. The launcher now performs the same version-stamp check and `npm install`, so an update finishes on the restart instead of surfacing a stale-dependency refresh on the next manual launch.
 - **`start-portal.sh` parity** — the shell launcher now uses the same dependency version-stamp drift check as `start-portal.cmd` rather than only checking whether `node_modules` exists.

@@ -2670,7 +2670,7 @@ export class PortalServer {
 				login: auth.login ?? 'unknown',
 				defaultCwd: this.pool.workspaceRootDir,
 				lanUrl: this.getURL(),
-				cliConnected: true,
+				cliConnected: this.pool.shared,
 				models: allModels
 					.filter((m: any) => !m.policy || m.policy.state === 'enabled')
 					.map((m: any) => {
