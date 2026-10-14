@@ -24,6 +24,17 @@ const { SessionHandle, SessionPool } = module.exports;
 
 {
 	const source = await readFile(new URL('../webui/src/App.tsx', import.meta.url), 'utf8');
+	const output = source.match(/if \(tc.type === 'tool_output'\) return \(([\s\S]*?)\n\t\);/);
+	assert.ok(output, 'Streamed tool output renderer must be present');
+	const render = await transform(`return (${output[1]});`, { loader: 'tsx', jsx: 'transform' });
+	const requireUI = createRequire(new URL('../webui/package.json', import.meta.url));
+	const { renderToStaticMarkup } = requireUI('react-dom/server');
+	const element = new Function('React', 'tc', render.code)(
+		requireUI('react'), { content: 'first line\nlast line' },
+	);
+	const markup = renderToStaticMarkup(element);
+	assert.match(markup, /box-sizing:border-box/);
+	assert.match(markup, /<pre style="margin:0;font:inherit;line-height:1.5;white-space:pre-wrap;word-break:break-all">first line\nlast line<\/pre>/);
 	const completion = source.match(/else if \(event.type === 'tool_complete'\) \{\s*(setToolEvents\([^\n]+);/);
 	const summary = source.slice(source.indexOf('function buildToolSummary('), source.indexOf('\ninterface ToolEvent {'));
 	assert.ok(completion, 'Live tool completion updater must be present');

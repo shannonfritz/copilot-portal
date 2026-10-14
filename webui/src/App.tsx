@@ -569,8 +569,8 @@ const ToolEventBox = memo(function ToolEventBox({ tc }: { tc: ToolEvent }) {
 		return () => clearInterval(timer);
 	}, [tc.type, tc.timestamp]);
 	if (tc.type === 'tool_output') return (
-		<div className="chat-scroll mb-1 rounded-lg border px-3 py-2 text-xs font-mono" style={{ borderColor: 'var(--border)', background: 'var(--muted-tint)', color: 'var(--text-muted)', whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: '120px', overflowY: 'auto' }}>
-			{tc.content}
+		<div className="chat-scroll mb-1 shrink-0 rounded-lg border px-3 py-2 text-xs font-mono" style={{ borderColor: 'var(--border)', background: 'var(--muted-tint)', color: 'var(--text-muted)', maxHeight: '120px', overflowY: 'auto', boxSizing: 'border-box' }}>
+			<pre style={{ margin: 0, font: 'inherit', lineHeight: '1.5', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{tc.content}</pre>
 		</div>
 	);
 	if (tc.type === 'intent') return (
