@@ -205,6 +205,9 @@ try {
 // Initialize tunnel manager
 const dataDir = DATA_DIR ?? 'data';
 const tunnel = new TunnelManager(dataDir, PORT);
+tunnel.onStatusChanged = (status) => server.setTunnelStatus(status);
+server.setTunnelStatus(tunnel.getStatus());
+let requestTunnelUpgrade: (() => void) | null = null;
 
 // Timestamped console logger for runtime/background events (tunnel health checks,
 // auto-restarts) so their lines match the `[hh:mm:ss AM]` prefix that PortalServer.log
@@ -212,6 +215,54 @@ const tunnel = new TunnelManager(dataDir, PORT);
 const stampedLog = (msg: string) => {
 	const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 	console.log(`[${ts}] ${msg}`);
+};
+
+tunnel.onOutdated = () => {
+	if (CONTAINER_MODE) {
+		stampedLog(`Tunnel CLI is outdated. Upgrade: ${TunnelManager.upgradeCommand()}`);
+	} else if (requestTunnelUpgrade) {
+		requestTunnelUpgrade();
+	} else {
+		stampedLog(`Tunnel CLI is outdated. Upgrade: ${TunnelManager.upgradeCommand()}`);
+	}
+};
+
+const startTunnel = async (config: { name: string; allowAnonymous: boolean }) => {
+	console.log(`  Connecting tunnel "${config.name}"...`);
+	// Install recovery callbacks before attempting the first connection: startup
+	// failures also need the same retry behavior as a tunnel that later drops.
+	tunnel.startHealthCheck(
+		() => server.getToken(),
+		(newUrl) => stampedLog(`[Tunnel] Restarted → ${newUrl}?token=${server.getToken()}`),
+		stampedLog,
+		(level, message) => server.broadcastAll({ type: level, content: message }),
+	);
+	try {
+		const tunnelUrl = await tunnel.start(config);
+		if (process.stdin.isTTY && !CONTAINER_MODE) {
+			const fullUrl = `${tunnelUrl}?token=${server.getToken()}`;
+			console.log(`\n  Tunnel: ${fullUrl}\n`);
+			console.log('  Scan to open remotely:');
+			qrcode.generate(fullUrl, { small: true });
+			console.log('  Note: First visit shows a Microsoft security interstitial (one-time).');
+			console.log('  Warning: URL contains your access token — do not share in recordings or public channels.');
+			if (!config.allowAnonymous) {
+				console.log('  Access: Visitors must sign in with a Microsoft or GitHub account.');
+			}
+		} else {
+			stampedLog(`[Tunnel] Connected: ${tunnelUrl}`);
+		}
+	} catch (e) {
+		if (TunnelManager.isOutdatedError(String(e))) {
+			console.log('  Failed to start tunnel: the devtunnel CLI is outdated.');
+			server.broadcastAll({ type: 'warning', content: 'Failed to start tunnel: the devtunnel CLI on the host is outdated.' });
+			if (CONTAINER_MODE) console.log(`  Upgrade: ${TunnelManager.upgradeCommand()}\n`);
+			else requestTunnelUpgrade?.();
+			return;
+		}
+		console.log(`  Failed to start tunnel: ${e}\n`);
+		server.broadcastAll({ type: 'warning', content: `Failed to start tunnel: ${String(e).split('\n')[0]}` });
+	}
 };
 
 // Print QR code for easy phone access (desktop only — see CONTAINER_MODE note).
@@ -237,15 +288,27 @@ const openInBrowser = (url: string) => {
 // the pref is ON doesn't open two tabs. Skipped in container mode (headless, no
 // browser) and on launcher-driven relaunches (PORTAL_NO_AUTOLAUNCH, set by the
 // launcher on every restart/reauth spawn) so a restart or sign-in/out doesn't
-// pop a duplicate browser tab. We wait for auth to SETTLE (leave the transient
-// 'starting' state) with a hard cap so the browser lands on the app or the
-// sign-in screen instead of a warm-up spinner, and fire it non-blocking so
-// console keys stay responsive.
+// pop a duplicate browser tab. After auth settles (or its 15s timeout), give
+// restored browser tabs another 15s to reconnect before deciding to open one.
+let autoLaunchCancelled = false;
 if ((LAUNCH || server.autoLaunch) && !CONTAINER_MODE && !process.env.PORTAL_NO_AUTOLAUNCH) {
 	void server.whenReady(15_000).then(() => {
-		console.log('\n  Auto-launching browser (toggle with [L])...');
-		openInBrowser(server.getLocalURL());
+		setTimeout(() => {
+			if (autoLaunchCancelled || (!LAUNCH && !server.autoLaunch)) return;
+			if (server.hasConnectedClients()) {
+				stampedLog('[Auto-launch] Skipped: a Portal client is already connected.');
+				return;
+			}
+			console.log('\n  Auto-launching browser (toggle with [L])...');
+			openInBrowser(server.getLocalURL());
+		}, 15_000);
 	});
+}
+
+// Auto-start must also run when Portal is launched by a service/task without a TTY.
+if (tunnel.shouldAutoStart()) {
+	console.log('\n  Restarting tunnel...');
+	void startTunnel(tunnel.getConfig()!);
 }
 
 // Console key commands
@@ -403,6 +466,63 @@ if (process.stdin.isTTY) {
 
 	let updateInProgress = false;
 	let tunnelSetupState: 'asking-access' | null = null;
+	let confirmingTunnelUpgrade = false;
+	let tunnelUpgradeBusy = false;
+
+	const offerTunnelUpgrade = (headline: string) => {
+		if (CONTAINER_MODE || tunnelUpgradeBusy || confirmingTunnelUpgrade) return;
+		confirmingTunnelUpgrade = true;
+		console.log(`\n  ${headline}`);
+		console.log(`  Manual command: ${TunnelManager.upgradeCommand()}`);
+		console.log('  [y] Upgrade now (then restart the tunnel)  [n] Not now\n');
+	};
+
+	const runTunnelUpgrade = async () => {
+		tunnelUpgradeBusy = true;
+		console.log('\n  Upgrading devtunnel...');
+		try {
+			const result = await tunnel.upgrade((m) => console.log(`  ${m}`));
+			const versions = result.before !== result.after
+				? `${result.before ?? '?'} → ${result.after ?? '?'}`
+				: (result.after ?? 'unknown version');
+			if (result.ok) {
+				console.log(`  ✓ devtunnel ${versions} (${result.message})`);
+				server.broadcastAll({ type: 'info', content: `devtunnel upgraded (${versions})` });
+			} else {
+				console.log(`  ✗ ${result.message}\n`);
+				return;
+			}
+		} catch (e) {
+			console.log(`  ✗ Upgrade failed: ${e}`);
+			console.log(`  Upgrade manually: ${TunnelManager.upgradeCommand()}\n`);
+			return;
+		} finally {
+			tunnelUpgradeBusy = false;
+		}
+		const config = tunnel.getConfig();
+		if (config && !tunnel.getState().running) {
+			console.log('  Restarting tunnel...');
+			await startTunnel(config);
+		} else {
+			console.log('');
+		}
+	};
+
+	const handleTunnelUpgradeConfirm = (key: string) => {
+		if (key === 'y') {
+			confirmingTunnelUpgrade = false;
+			void runTunnelUpgrade();
+		} else if (key === 'n' || key === '\u001b') {
+			confirmingTunnelUpgrade = false;
+			console.log(`\n  Skipped. Upgrade later with [u] or: ${TunnelManager.upgradeCommand()}\n`);
+		} else {
+			console.log('\n  [y] Upgrade now  [n] Not now\n');
+		}
+	};
+
+	if (!CONTAINER_MODE) {
+		requestTunnelUpgrade = () => offerTunnelUpgrade('The devtunnel CLI is outdated — the tunnel service rejected it, so the tunnel is down.');
+	}
 
 	const handleTunnelSetup = (key: string) => {
 		if (tunnelSetupState === 'asking-access') {
@@ -418,36 +538,17 @@ if (process.stdin.isTTY) {
 		}
 	};
 
-	const startTunnel = async (config: { name: string; allowAnonymous: boolean }) => {
-		console.log(`  Connecting tunnel "${config.name}"...`);
-		try {
-			const tunnelUrl = await tunnel.start(config);
-			const fullUrl = `${tunnelUrl}?token=${server.getToken()}`;
-			console.log(`\n  Tunnel: ${fullUrl}\n`);
-			console.log('  Scan to open remotely:');
-			qrcode.generate(fullUrl, { small: true });
-			console.log('  Note: First visit shows a Microsoft security interstitial (one-time).');
-			console.log('  Warning: URL contains your access token — do not share in recordings or public channels.');
-			if (!config.allowAnonymous) {
-				console.log('  Access: Visitors must sign in with a Microsoft or GitHub account.');
-			}
-			// Start periodic health checks
-			tunnel.startHealthCheck(
-				() => server.getToken(),
-				(newUrl) => stampedLog(`[Tunnel] Restarted → ${newUrl}?token=${server.getToken()}`),
-				stampedLog,
-				(level, message) => server.broadcastAll({ type: level, content: message }),
-			);
-		} catch (e) {
-			console.log(`  Failed to start tunnel: ${e}\n`);
-			server.broadcastAll({ type: 'warning', content: `Failed to start tunnel: ${String(e).split('\n')[0]}` });
-		}
-	};
-
 	let tunnelBusy = false;
 
 	const toggleTunnel = async () => {
 		const state = tunnel.getState();
+
+		// [t] also cancels an automatic retry / startup attempt.
+		if (tunnel.getStatus().desired && !state.running) {
+			tunnel.stop();
+			console.log('\n  Tunnel auto-start/retry stopped.\n');
+			return;
+		}
 
 		// If running, stop it
 		if (state.running) {
@@ -457,6 +558,7 @@ if (process.stdin.isTTY) {
 		}
 
 		// Guard against double-press while starting
+		if (tunnelUpgradeBusy) { console.log('\n  devtunnel upgrade in progress...\n'); return; }
 		if (tunnelBusy) { console.log('\n  Tunnel is starting...\n'); return; }
 		tunnelBusy = true;
 
@@ -469,7 +571,7 @@ if (process.stdin.isTTY) {
 			if (process.platform === 'win32') {
 				console.log('  Install: winget install Microsoft.devtunnel');
 			} else if (process.platform === 'darwin') {
-				console.log('  Install: brew install devtunnel');
+				console.log('  Install: brew install --cask devtunnel');
 			} else {
 				console.log('  Install: curl -sL https://aka.ms/DevTunnelCliInstall | bash');
 			}
@@ -524,16 +626,14 @@ if (process.stdin.isTTY) {
 	};
 	showHelp();
 
-	// Auto-restart tunnel if it was running before a server restart
-	if (tunnel.shouldAutoStart() && tunnel.isInstalled() && tunnel.isLoggedIn()) {
-		console.log('\n  Restarting tunnel...');
-		startTunnel(tunnel.getConfig()!);
-	}
-
 	process.stdin.on('data', (key: string) => {
 		// If confirming CLI launch, handle y/n
 		if (confirmingCliLaunch) {
 			handleConfirm(key.toLowerCase());
+			return;
+		}
+		if (confirmingTunnelUpgrade) {
+			handleTunnelUpgradeConfirm(key.toLowerCase());
 			return;
 		}
 		// If tunnel setup is active, route keys there
@@ -574,6 +674,7 @@ if (process.stdin.isTTY) {
 				showCliPicker();
 				break;
 			case 'l': {
+				autoLaunchCancelled = true;
 				openInBrowser(server.getLocalURL());
 				console.log(`\n  Opened in browser\n`);
 				break;
@@ -602,9 +703,20 @@ if (process.stdin.isTTY) {
 			case 'u':
 				if (updateInProgress) { console.log('\n  Update already in progress...\n'); break; }
 				console.log('\n  Checking for updates...');
+				// devtunnel is an external binary, so check it alongside the npm/Portal updates
+				const tunnelCheck = (!CONTAINER_MODE && !tunnelUpgradeBusy && tunnel.isInstalled())
+					? tunnel.checkUpgrade().catch(() => null)
+					: Promise.resolve(null);
 				server.checkForUpdates().then(async (result) => {
+					const reportTunnel = async () => {
+						const t = await tunnelCheck;
+						if (!t?.current) return;
+						if (t.available) offerTunnelUpgrade(`devtunnel update available: ${t.current} → ${t.available}`);
+						else console.log(`  devtunnel ${t.current} is up to date${process.platform === 'linux' ? ' (latest version not checked on Linux)' : ''}.\n`);
+					};
 					if (!result.hasUpdates) {
 						console.log(`  ${result.summary}\n`);
+						await reportTunnel();
 						return;
 					}
 					console.log(`  Available: ${result.summary}`);
@@ -613,6 +725,7 @@ if (process.stdin.isTTY) {
 					const msg = await server.applyUpdates();
 					updateInProgress = false;
 					console.log(`  ${msg}\n`);
+					await reportTunnel();
 				}).catch((e) => {
 					updateInProgress = false;
 					console.log(`  Update check failed: ${e}\n`);

@@ -189,13 +189,24 @@ export interface PortalInfo {
 	cliConnected?: boolean;
 }
 
+/** A tool's summary as shown in the collapsed "N tools ran" pill: `display` is a short,
+ *  single-line, whitespace-squished label (may be truncated); `content` is the raw
+ *  JSON-stringified tool arguments (untruncated, newlines preserved) so the UI can offer a
+ *  "show full details" expansion even after the live tool card has collapsed. */
+export interface ToolSummaryEntry {
+	toolName: string;
+	display: string;
+	completed: boolean;
+	content?: string;
+}
+
 export interface PortalEvent {
 	type: 'delta' | 'idle' | 'message_end' | 'error' | 'approval_request' | 'approval_resolved' | 'input_request' | 'tool_call' | 'tool_start' | 'tool_complete' | 'tool_update' | 'intent' | 'session_switched' | 'session_not_found' | 'session_renamed' | 'thinking' | 'reasoning_delta' | 'sync' | 'model_changed' | 'rules_list' | 'history_meta' | 'history_user' | 'history_image' | 'cli_approval_pending' | 'cli_approval_resolved' | 'cli_input_pending' | 'cli_input_resolved' | 'turn_stopping' | 'history_start' | 'history_end' | 'session_context_updated' | 'session_created' | 'session_deleted' | 'session_shield_changed' | 'approve_all_changed' | 'warning' | 'info' | 'session_usage' | 'context_usage' | 'cli_status';
 	content?: string;
 	role?: 'user' | 'assistant';
 	intermediate?: boolean; // true for assistant.message events that were mid-turn (history replay)
 	timestamp?: number; // ms epoch — set on history events if the SDK provides it
-	toolSummary?: Array<{ toolName: string; display: string; completed: boolean }>;
+	toolSummary?: ToolSummaryEntry[];
 	askUserChoices?: string[]; // choices that were presented for an ask_user response
 	pendingInput?: boolean; // on history_end: true when the active turn is paused at ask_user
 	total?: number;
@@ -217,7 +228,7 @@ export interface PortalEvent {
 	shielded?: boolean;
 	session?: unknown;
 	images?: string[]; // data: URIs for image attachments (history replay)
-	imageTool?: { toolName: string; display: string; completed: boolean }; // for history_image: the tool that produced it
+	imageTool?: ToolSummaryEntry; // for history_image: the tool that produced it
 	agentId?: string; // sub-agent origin: set when this message/tool was produced by a sub-agent (absent for the main/root agent)
 	agentName?: string; // sub-agent display name (from subagent.started), for labeling the origin in the UI
 	turnActive?: boolean; // on history_end: authoritative "is a portal turn running right now" so the client can sync its thinking state instead of inferring it from a replayed thinking/idle pair
@@ -600,21 +611,26 @@ export class SessionHandle {
 		return { agentId: id, agentName: this.subagentNames.get(id) };
 	}
 
-	/** Extract tool name + display from a raw SDK tool.execution_start event. */
-	private static parseToolEvent(data: unknown): { toolName: string; display: string; completed: boolean } {
+	/** Extract tool name + display from a raw SDK tool.execution_start event. `display` is a
+	 *  short, single-line, truncated label for the compact view; `content` (when parseable)
+	 *  carries the full raw arguments so the UI can still show, e.g., a complete multi-line
+	 *  shell command after its live tool card has collapsed into the round summary. */
+	private static parseToolEvent(data: unknown): ToolSummaryEntry {
 		const d = data as Record<string, unknown> | undefined;
 		const toolName = (d?.toolName as string) ?? 'tool';
 		let display = (d?.displayLabel as string) ?? '';
-		if (!display) {
-			try {
-				// SDK history stores arguments as an object; live events send it as a JSON string
-				const raw = d?.arguments;
-				const args = (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as Record<string, unknown>;
+		let content: string | undefined;
+		try {
+			// SDK history stores arguments as an object; live events send it as a JSON string
+			const raw = d?.arguments;
+			const args = (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as Record<string, unknown>;
+			content = JSON.stringify(args);
+			if (!display) {
 				const val = args.command ?? args.path ?? args.query ?? args.script ?? args.url ?? Object.values(args)[0] ?? '';
 				display = String(val).replace(/\s+/g, ' ').trim().slice(0, 200);
-			} catch { display = ''; }
-		}
-		return { toolName, display, completed: true };
+			}
+		} catch { /* leave display/content as-is */ }
+		return { toolName, display, completed: true, content };
 	}
 
 	async getHistory(limit?: number): Promise<PortalEvent[]> {
@@ -961,12 +977,12 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		const roundAgentIds: (string | undefined)[] = []; // per-message sub-agent origin (parallel to roundMsgs)
 		const roundTimestamps: (number | undefined)[] = [];
 		const roundFollowingTools: (string | null)[] = [];
-		const roundPerMsgTools: Array<Array<{ toolName: string; display: string; completed: boolean; toolCallId?: string }>> = []; // per-message tools
+		const roundPerMsgTools: Array<Array<ToolSummaryEntry & { toolCallId?: string }>> = []; // per-message tools
 		const askUserToolIds = new Set<string>();
 		const askUserChoices = new Map<string, string[]>();
 		const askUserQuestions = new Map<string, string>();
 		let pendingAskUserAnswers: Array<{ question: string; content: string; choices?: string[]; timestamp?: number }> = [];
-		let currentMsgTools: Array<{ toolName: string; display: string; completed: boolean; toolCallId?: string }> = [];
+		let currentMsgTools: Array<ToolSummaryEntry & { toolCallId?: string }> = [];
 		// Pre-scan: map content-addressed assetId -> data: URI for renderable images. The
 		// bytes live in `session.binary_asset` events (persisted to events.jsonl); each
 		// referencing tool.execution_complete points at them via binaryResultsForLlm[].assetId.
@@ -995,16 +1011,16 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		// messages at round flush (positioned after the assistant turn that produced them).
 		// Carry the tool-completion timestamp so the FE (which sorts messages by timestamp)
 		// places them at the right point in the timeline instead of defaulting to now().
-		const roundImages: Array<{ src: string; ts?: number; tool?: { toolName: string; display: string; completed: boolean } }> = [];
+		const roundImages: Array<{ src: string; ts?: number; tool?: ToolSummaryEntry }> = [];
 		// toolCallIds whose result produced a renderable image, plus each tool's summary.
 		// The image is emitted as its own bubble carrying its producing tool as a caption,
 		// so that tool is excluded from the round's collapsed "N tools ran" summary.
 		const imageToolIds = new Set<string>();
-		const toolMeta = new Map<string, { toolName: string; display: string; completed: boolean }>();
+		const toolMeta = new Map<string, ToolSummaryEntry>();
 
 		const flushRound = (allIntermediate = false) => {
 			// Collect all tools in this round so the final message gets the summary
-			const allRoundTools: Array<{ toolName: string; display: string; completed: boolean }> = [];
+			const allRoundTools: ToolSummaryEntry[] = [];
 			for (let i = 0; i < roundMsgs.length; i++) {
 				const msgToolsRaw = roundPerMsgTools[i] ?? [];
 				// Drop ask_user (not a user-facing "tool") and image-producing tools (those
@@ -1224,7 +1240,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			const interesting = tailEvents.filter((m) => m.type === 'user.message' || m.type === 'assistant.message');
 
 			// Walk the tail window to build per-message tool summaries, indexed within the window.
-			type ToolInfo = Array<{ toolName: string; display: string; completed: boolean }>;
+			type ToolInfo = ToolSummaryEntry[];
 			let msgIdx = 0;
 			let turnTools: ToolInfo = [];
 			let lastAssistantIdx = -1;
@@ -1443,6 +1459,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		} catch (e) {
 			this.log(`[Session] abort failed (connection likely disposed): ${e}`);
 		} finally {
+			this.clearAbandonedInputs('turn stopped');
 			this.isTurnActive = false;
 			// Tell the UI the turn is over so it leaves the "thinking" state even
 			// when abort() couldn't reach the CLI (no idle event will arrive).
@@ -1547,6 +1564,19 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		this.pendingCompletionCount++; // expect one permission.completed for this resolved approval
 		this.broadcast({ type: 'approval_resolved', requestId });
 		this.broadcastNextApproval();
+	}
+
+	/** Drop ask_user prompts whose turn is gone (Stop / turn end). Otherwise they linger,
+	 *  get replayed to clients later, and an "answer" resolves a dead request instead of
+	 *  starting a new turn. */
+	private clearAbandonedInputs(reason: string): void {
+		for (const [id, p] of this.pendingInputs) {
+			this.log(`[Session] Clearing abandoned input ${id} (${reason})`);
+			if (p.timeout) clearTimeout(p.timeout);
+			this.pendingInputs.delete(id);
+			p.reject?.(new Error(`User input cancelled: ${reason}`));
+			this.broadcast({ type: 'approval_resolved', requestId: id });
+		}
 	}
 
 	resolveUserInput(requestId: string, answer: string, wasFreeform: boolean): void {
@@ -2217,6 +2247,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			this.cliInputPending = null;
 			this.broadcast({ type: 'cli_input_resolved' });
 		}
+		this.clearAbandonedInputs('turn ended');
 		if (this.toolsInFlight > 0) {
 			this.log(`[Session] [Event] session.idle with ${this.toolsInFlight} tools still in flight — resetting counter`);
 			this.toolsInFlight = 0;

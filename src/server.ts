@@ -16,6 +16,7 @@ import { UpdateChecker } from './updater.js';
 import { collectVersionInventory, formatVersionInventory } from './versions.js';
 import { cliNodeOptions, cliSpawnEnv } from './cli-env.js';
 import type { PortalEvent, PortalInfo } from './session.js';
+import type { TunnelStatus } from './tunnel.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -55,6 +56,7 @@ export class PortalServer {
 	private clientCounter = 0;
 	private logStream: fs.WriteStream | null = null;
 	private portalInfo: PortalInfo | null = null;
+	private tunnelStatus: TunnelStatus = { state: 'stopped', desired: false };
 	/** Lifecycle of the CLI/auth connection, surfaced to the UI and /healthz. */
 	private authState: 'starting' | 'ok' | 'needs-auth' | 'error' = 'starting';
 	private authMessage: string | null = null;
@@ -286,6 +288,7 @@ export class PortalServer {
 				// written yet, so fall back to the cwd we allocated at create time.
 				const ctx = meta?.context ?? (handle.knownCwd ? { cwd: handle.knownCwd } : null);
 				ws.send(JSON.stringify({ type: 'session_switched', sessionId, context: ctx, summary: meta?.summary ?? null, startTime: meta?.startTime ?? null, model: handle.currentModel ?? null, agent: savedAgent, usage: handle.getSessionUsage(), serverBuild: __BUILD__ }));
+				ws.send(JSON.stringify({ type: 'tunnel_status', status: this.tunnelStatus }));
 				// Re-select saved agent if the SDK session doesn't have it (reconnect resets agent)
 				if (savedAgent) {
 					handle.selectAgent(savedAgent).catch(() => {});
@@ -340,6 +343,7 @@ export class PortalServer {
 				// Send current approval rules and approveAll state for this session
 				ws.send(JSON.stringify({ type: 'rules_list', rules: handle.getRulesList() }));
 				ws.send(JSON.stringify({ type: 'approve_all_changed', approveAll: handle.getApproveAll() }));
+				ws.send(JSON.stringify({ type: 'tunnel_status', status: this.tunnelStatus }));
 				// Send current MCP server list
 				try {
 					const mcpServers = await handle.listMcpServers();
@@ -537,6 +541,7 @@ export class PortalServer {
 					// while this socket was suspended (parity with the connect-time replay).
 					ws.send(JSON.stringify({ type: 'rules_list', rules: handle.getRulesList() }));
 					ws.send(JSON.stringify({ type: 'approve_all_changed', approveAll: handle.getApproveAll() }));
+					ws.send(JSON.stringify({ type: 'tunnel_status', status: this.tunnelStatus }));
 				}).catch((e) => this.log(`[${clientId}] resync error: ${e}`));
 			} else {
 				this.log(`[${clientId}] Unknown message: ${msg.type}`);
@@ -585,6 +590,13 @@ export class PortalServer {
 	 *  explicitly disabled), so a fresh install opens the browser on first run. */
 	get autoLaunch(): boolean {
 		return this.prefs.autoLaunch !== false;
+	}
+
+	hasConnectedClients(): boolean {
+		for (const client of this.wss.clients) {
+			if (client.readyState === WebSocket.OPEN) return true;
+		}
+		return false;
 	}
 
 	/** Persist the auto-launch preference; returns the new value. */
@@ -2777,6 +2789,11 @@ export class PortalServer {
 			guideContent: guide ?? '',
 			promptsContent: prompts ?? '',
 		}));
+	}
+
+	setTunnelStatus(status: TunnelStatus): void {
+		this.tunnelStatus = status;
+		this.broadcastAll({ type: 'tunnel_status', status });
 	}
 
 	broadcastAll(msg: object): void {

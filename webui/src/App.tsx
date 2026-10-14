@@ -228,6 +228,7 @@ interface ToolSummaryItem {
 	display: string;
 	completed: boolean;
 	intentionSummary?: string;
+	content?: string; // raw JSON-stringified tool arguments, for "show full details" expansion
 }
 
 interface Message {
@@ -265,7 +266,7 @@ function buildToolSummary(events: ToolEvent[]): ToolSummaryItem[] {
 				display = String(val).replace(/\s+/g, ' ').trim().slice(0, 200);
 			} catch { display = (te.content ?? '').slice(0, 100); }
 		}
-		return { toolName: te.toolName ?? 'tool', display, completed: te.type === 'tool_complete', intentionSummary: te.intentionSummary };
+		return { toolName: te.toolName ?? 'tool', display, completed: te.type === 'tool_complete', intentionSummary: te.intentionSummary, content: te.argsContent };
 	});
 }
 
@@ -278,6 +279,7 @@ interface ToolEvent {
 	displayLabel?: string;
 	intentionSummary?: string;
 	content?: string;
+	argsContent?: string; // raw JSON-stringified tool arguments, captured at tool_start and preserved through tool_complete (which overwrites `content` with a status string)
 	timestamp: number;
 }
 
@@ -330,6 +332,12 @@ interface SessionInfo {
 }
 
 type ConnectionState = 'connecting' | 'connected' | 'disconnected' | 'no_token';
+type TunnelStatus = {
+	state: 'stopped' | 'starting' | 'running' | 'retrying' | 'needs_attention';
+	desired: boolean;
+	detail?: string;
+	retryAt?: number;
+};
 
 interface PackageUpdate {
 	name: string;
@@ -614,6 +622,63 @@ const ToolEventBox = memo(function ToolEventBox({ tc }: { tc: ToolEvent }) {
 				</div>
 			)}
 			</div>
+		</div>
+	);
+});
+
+/** A single tool row inside a collapsed "N tools ran" summary. Shows the short truncated
+ *  label by default, but — when the full raw arguments (`t.content`) are available — can be
+ *  clicked to expand them in full, monospace, with a copy button. This is what makes a tool
+ *  call whose whole purpose was to print text (e.g. a heredoc of shell commands for the user
+ *  to run elsewhere) still readable after its live tool card has collapsed. */
+const ToolSummaryRow = memo(function ToolSummaryRow({ t }: { t: ToolSummaryItem }) {
+	const [expanded, setExpanded] = useState(false);
+	const [copied, setCopied] = useState(false);
+	const full = (() => {
+		if (!t.content) return '';
+		try { return JSON.stringify(JSON.parse(t.content), null, 2); }
+		catch { return t.content; }
+	})();
+	const canExpand = !!t.content && full !== t.display;
+	const copyFull = (e: React.MouseEvent) => {
+		e.stopPropagation();
+		const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1500); };
+		if (navigator.clipboard) navigator.clipboard.writeText(full).then(done).catch(() => {});
+	};
+	return (
+		<div>
+			{t.intentionSummary && (
+				<div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', fontSize: '11px', color: 'var(--text-muted)', fontStyle: 'italic' }}>
+					<span style={{ flexShrink: 0, color: 'var(--purple)' }}>●</span>
+					<span>{t.intentionSummary}</span>
+				</div>
+			)}
+			<div
+				style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', fontSize: '11px', fontFamily: 'monospace', color: 'var(--text-muted)', paddingLeft: t.intentionSummary ? '12px' : undefined, cursor: canExpand ? 'pointer' : undefined }}
+				onClick={() => canExpand && setExpanded(e => !e)}
+			>
+				<span style={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 11, height: 11 }}>{t.completed ? <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg> : '·'}</span>
+				<span style={{ fontWeight: 600, flexShrink: 0 }}>{t.toolName}</span>
+				{t.display && <span style={{ opacity: 0.8, wordBreak: 'break-all' }}>{t.display}</span>}
+				{canExpand && <span style={{ opacity: 0.6, flexShrink: 0 }}>{expanded ? '▾' : '▸ show full'}</span>}
+			</div>
+			{expanded && canExpand && (
+				<div style={{ position: 'relative', marginTop: '3px', marginLeft: '16px' }}>
+					<pre className="chat-scroll" style={{ margin: 0, padding: '6px 28px 6px 8px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--muted-tint)', color: 'var(--text-muted)', fontSize: '11px', whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: '240px', overflowY: 'auto' }}>{full}</pre>
+					<button
+						type="button"
+						onClick={copyFull}
+						title="Copy full command"
+						className="rounded p-0.5 transition-opacity"
+						style={{ position: 'absolute', top: 4, right: 4, opacity: copied ? 0.8 : 0.4, color: 'inherit', lineHeight: 1, padding: '2px' }}
+					>
+						{copied
+							? <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+							: <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 01-2-2V4c0-1.1.9-2 2-2h9c1.1 0 2 .9 2 2v1" /></svg>
+						}
+					</button>
+				</div>
+			)}
 		</div>
 	);
 });
@@ -1730,6 +1795,7 @@ export default function App() {
 		!hasAnyToken ? 'no_token' : hasSessionInUrl ? 'connecting' : 'disconnected',
 	);
 	const [cliStatus, setCliStatus] = useState<'connected' | 'disconnected' | 'restarting' | 'error'>('connected');
+	const [tunnelStatus, setTunnelStatus] = useState<TunnelStatus>({ state: 'stopped', desired: false });
 	// M2 first-run auth: 'unknown' until the first /api/auth/status resolves.
 	const [authState, setAuthState] = useState<'unknown' | 'starting' | 'ok' | 'needs-auth' | 'error'>('unknown');
 	const [authDevice, setAuthDevice] = useState<{ code: string; verificationUri: string } | null>(null);
@@ -2936,7 +3002,7 @@ export default function App() {
 							setThinkingText(`Running ${event.toolName ?? 'tool'}…`);
 						}
 						const intention = event.toolCallId ? intentionMapRef.current.get(event.toolCallId) : undefined;
-						setToolEvents((prev) => [...prev, { id: `ts-${event.toolCallId ?? Date.now()}`, type: 'tool_start', toolCallId: event.toolCallId, toolName: event.toolName, mcpServerName: event.mcpServerName, displayLabel: event.displayLabel, intentionSummary: intention, content: event.content, timestamp: event.timestamp ?? Date.now() }]);
+						setToolEvents((prev) => [...prev, { id: `ts-${event.toolCallId ?? Date.now()}`, type: 'tool_start', toolCallId: event.toolCallId, toolName: event.toolName, mcpServerName: event.mcpServerName, displayLabel: event.displayLabel, intentionSummary: intention, content: event.content, argsContent: event.content, timestamp: event.timestamp ?? Date.now() }]);
 					}
 				} else if (event.type === 'tool_complete') {
 					setToolEvents((prev) => prev.map(te => te.toolCallId === event.toolCallId ? { ...te, type: 'tool_complete' as const, content: event.content } : te));
@@ -3128,6 +3194,9 @@ export default function App() {
 						// Auto-reload after CLI restart to get fresh MCP state
 						window.location.reload();
 					}
+				} else if ((event as any).type === 'tunnel_status') {
+					const status = (event as any).status as TunnelStatus | undefined;
+					if (status?.state) setTunnelStatus(status);
 				} else if ((event as any).type === 'mcp_servers_loaded') {
 					try {
 						const servers = JSON.parse((event as any).content ?? '[]') as Array<{ name: string; status: string; source?: string }>;
@@ -5633,7 +5702,7 @@ export default function App() {
 							</svg>
 						</button>
 						</div>
-						<div className="flex flex-col gap-1 items-center" title={`Portal: ${connectionState}\nCopilot: ${connectionState !== 'connected' ? 'unreachable' : cliStatus}`}>
+						<div className="flex flex-col gap-1 items-center" title={`Portal: ${connectionState}\nCopilot: ${connectionState !== 'connected' ? 'unreachable' : cliStatus}\nTunnel: ${tunnelStatus.state}${tunnelStatus.desired ? ' (auto-start on)' : ''}${tunnelStatus.detail ? ` — ${tunnelStatus.detail}` : ''}`}>
 							<div
 								className="rounded-full"
 								style={{
@@ -5658,6 +5727,20 @@ export default function App() {
 												: cliStatus === 'restarting'
 													? 'var(--tool-call)'
 													: 'var(--error)',
+								}}
+							/>
+							<div
+								className="rounded-full"
+								style={{
+									width: 6, height: 6,
+									background:
+										tunnelStatus.state === 'running'
+											? 'var(--success)'
+											: tunnelStatus.state === 'starting' || tunnelStatus.state === 'retrying'
+												? 'var(--tool-call)'
+												: tunnelStatus.state === 'needs_attention'
+													? 'var(--warning)'
+													: 'var(--text-muted)',
 								}}
 							/>
 						</div>
@@ -5972,21 +6055,7 @@ export default function App() {
 											<span>{msg.toolSummary.length} tool{msg.toolSummary.length > 1 ? 's' : ''} ran</span>
 										</summary>
 										<div style={{ marginTop: '5px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
-											{msg.toolSummary.map((t, i) => (
-												<div key={i}>
-													{t.intentionSummary && (
-														<div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', fontSize: '11px', color: 'var(--text-muted)', fontStyle: 'italic' }}>
-															<span style={{ flexShrink: 0, color: 'var(--purple)' }}>●</span>
-															<span>{t.intentionSummary}</span>
-														</div>
-													)}
-													<div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', fontSize: '11px', fontFamily: 'monospace', color: 'var(--text-muted)', paddingLeft: t.intentionSummary ? '12px' : undefined }}>
-														<span style={{ flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 11, height: 11 }}>{t.completed ? <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6 9 17l-5-5"/></svg> : '·'}</span>
-														<span style={{ fontWeight: 600, flexShrink: 0 }}>{t.toolName}</span>
-														{t.display && <span style={{ opacity: 0.8, wordBreak: 'break-all' }}>{t.display}</span>}
-													</div>
-												</div>
-											))}
+											{msg.toolSummary.map((t, i) => <ToolSummaryRow key={i} t={t} />)}
 										</div>
 									</details>
 								)}

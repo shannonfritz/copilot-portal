@@ -1,7 +1,38 @@
 import { spawn, execSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, unlinkSync, realpathSync, accessSync, chmodSync, renameSync, constants as fsConstants } from 'node:fs';
+import { join, dirname } from 'node:path';
+
+export interface TunnelUpgradeCheck {
+	current: string | null;
+	available: string | null;
+}
+
+export interface TunnelUpgradeResult {
+	ok: boolean;
+	message: string;
+	before: string | null;
+	after: string | null;
+}
+
+/** Run a command asynchronously, capturing combined output (doesn't block the event loop). */
+function runCapture(cmd: string, args: string[], timeoutMs = 300_000): Promise<{ code: number | null; output: string }> {
+	return new Promise((resolve) => {
+		let output = '';
+		let proc: ChildProcess;
+		try {
+			proc = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+		} catch (e) {
+			resolve({ code: -1, output: String(e) });
+			return;
+		}
+		const timer = setTimeout(() => { try { proc.kill(); } catch {} }, timeoutMs);
+		proc.stdout?.on('data', (d: Buffer) => { output += d.toString(); });
+		proc.stderr?.on('data', (d: Buffer) => { output += d.toString(); });
+		proc.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, output: output + String(e) }); });
+		proc.on('exit', (code) => { clearTimeout(timer); resolve({ code, output }); });
+	});
+}
 
 export interface TunnelConfig {
 	name: string;
@@ -15,6 +46,13 @@ export interface TunnelState {
 	config?: TunnelConfig;
 	restarting?: boolean;
 	restartFailures?: number;
+}
+
+export interface TunnelStatus {
+	state: 'stopped' | 'starting' | 'running' | 'retrying' | 'needs_attention';
+	desired: boolean;
+	detail?: string;
+	retryAt?: number;
 }
 
 type TunnelNotify = (level: 'info' | 'warning', message: string, url?: string) => void;
@@ -36,11 +74,28 @@ export class TunnelManager {
 	private restarting = false;
 	private restartFailures = 0;
 	private failureBannerShown = false;
+	private outdated = false;
+	private status: TunnelStatus = { state: 'stopped', desired: false };
+	/** Called once when devtunnel refuses to run because the CLI is too old. */
+	onOutdated: ((detail: string) => void) | null = null;
+	onStatusChanged: ((status: TunnelStatus) => void) | null = null;
 
 	constructor(dataDir: string, port: number) {
 		this.configPath = join(dataDir, 'tunnel.json');
 		this.port = port;
 		this.loadConfig();
+		this.status = this.config?.wasRunning
+			? { state: 'starting', desired: true, detail: 'Waiting for Portal startup' }
+			: { state: 'stopped', desired: false };
+	}
+
+	private setStatus(status: TunnelStatus): void {
+		this.status = status;
+		this.onStatusChanged?.(status);
+	}
+
+	getStatus(): TunnelStatus {
+		return this.status;
 	}
 
 	private loadConfig(): void {
@@ -72,6 +127,131 @@ export class TunnelManager {
 		} catch { return false; }
 	}
 
+	/** True when devtunnel refused to run because the service requires a newer CLI. */
+	static isOutdatedError(msg: string): boolean {
+		return /older version of the devtunnel CLI/i.test(msg);
+	}
+
+	/** Manual upgrade command for this platform (shown when auto-upgrade isn't possible). */
+	static upgradeCommand(): string {
+		if (process.platform === 'win32') return 'winget upgrade Microsoft.devtunnel';
+		if (process.platform === 'darwin') return 'brew upgrade --cask devtunnel';
+		return 'curl -sL https://aka.ms/DevTunnelCliInstall | bash';
+	}
+
+	/** Installed devtunnel CLI version (e.g. "1.0.1516+7e996fe917"), or null. */
+	async getVersion(): Promise<string | null> {
+		const r = await runCapture('devtunnel', ['--version'], 15_000);
+		const m = r.output.match(/Tunnel CLI version:\s*(\S+)/i);
+		return m ? m[1] : null;
+	}
+
+	/** Compare installed vs. available versions where the platform's package manager can tell us. */
+	async checkUpgrade(): Promise<TunnelUpgradeCheck> {
+		const current = await this.getVersion();
+		let available: string | null = null;
+		try {
+			if (process.platform === 'win32') {
+				const r = await runCapture('winget', ['list', '--id', 'Microsoft.devtunnel', '--exact', '--accept-source-agreements', '--disable-interactivity'], 60_000);
+				const line = r.output.split(/\r?\n/).find(l => /\sMicrosoft\.devtunnel\s/.test(` ${l} `));
+				if (line) {
+					const tokens = line.trim().split(/\s+/);
+					const idx = tokens.lastIndexOf('Microsoft.devtunnel');
+					const rest = tokens.slice(idx + 1); // [version, available?, source]
+					if (rest.length >= 3) available = rest[1];
+				}
+			} else if (process.platform === 'darwin') {
+				const r = await runCapture('brew', ['outdated', '--cask', '--json=v2', 'devtunnel'], 60_000);
+				const json = JSON.parse(r.output.slice(r.output.indexOf('{')));
+				const cask = json?.casks?.[0];
+				if (cask?.current_version) available = String(cask.current_version);
+			}
+		} catch { /* unknown — treat as no info */ }
+		return { current, available };
+	}
+
+	/** Path to the devtunnel binary on PATH (symlinks resolved), or null. */
+	private resolveBinaryPath(): string | null {
+		try {
+			const out = execSync(process.platform === 'win32' ? 'where.exe devtunnel' : 'which devtunnel', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+			const first = out.split(/\r?\n/).map(s => s.trim()).find(Boolean);
+			return first ? realpathSync(first) : null;
+		} catch { return null; }
+	}
+
+	/** Replace the binary in place with the latest direct download (no admin; only if user-writable). */
+	private async directDownloadUpgrade(): Promise<{ ok: boolean; message: string }> {
+		const bin = this.resolveBinaryPath();
+		if (!bin) return { ok: false, message: 'Could not locate the devtunnel binary.' };
+		try { accessSync(dirname(bin), fsConstants.W_OK); accessSync(bin, fsConstants.W_OK); }
+		catch { return { ok: false, message: `${bin} is not writable by this user.` }; }
+		const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+		const url = process.platform === 'win32'
+			? `https://aka.ms/TunnelsCliDownload/win-${arch}`
+			: `https://tunnelsassetsprod.blob.core.windows.net/cli/linux-${arch}-devtunnel`;
+		const tmp = `${bin}.new`;
+		try {
+			const resp = await fetch(url);
+			if (!resp.ok) return { ok: false, message: `Download failed: HTTP ${resp.status}` };
+			writeFileSync(tmp, Buffer.from(await resp.arrayBuffer()));
+			if (process.platform !== 'win32') chmodSync(tmp, 0o755);
+			const old = `${bin}.old`;
+			try { if (existsSync(old)) unlinkSync(old); } catch {}
+			renameSync(bin, old);
+			renameSync(tmp, bin);
+			try { unlinkSync(old); } catch { /* Windows may still hold it briefly; harmless */ }
+			return { ok: true, message: `Replaced ${bin}` };
+		} catch (e) {
+			try { if (existsSync(tmp)) unlinkSync(tmp); } catch {}
+			return { ok: false, message: `Direct download failed: ${String(e).split('\n')[0]}` };
+		}
+	}
+
+	/**
+	 * Upgrade the devtunnel CLI without elevation. Stops a running tunnel first
+	 * (Windows locks the running exe); the caller restarts it afterwards.
+	 */
+	async upgrade(log: (msg: string) => void = () => {}): Promise<TunnelUpgradeResult> {
+		const before = await this.getVersion();
+		if (this.process) {
+			this.shutdown();
+			await new Promise(r => setTimeout(r, 3500)); // killProcess force-kills after 3s
+		}
+		this.outdated = false;
+
+		let ok = false;
+		let message = '';
+		if (process.platform === 'win32') {
+			log('Running: winget upgrade Microsoft.devtunnel');
+			const r = await runCapture('winget', ['upgrade', '--id', 'Microsoft.devtunnel', '--exact', '--silent',
+				'--accept-source-agreements', '--accept-package-agreements', '--disable-interactivity']);
+			if (r.code === 0) {
+				ok = true;
+				message = 'winget upgrade completed';
+			} else if (/No installed package found/i.test(r.output)) {
+				log('devtunnel was not installed by winget — downloading the latest build directly');
+				({ ok, message } = await this.directDownloadUpgrade());
+			} else if (/No available upgrade|No newer package versions/i.test(r.output)) {
+				ok = true;
+				message = 'winget reports no newer version available';
+			} else {
+				message = `winget exited with code ${r.code}: ${r.output.trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' | ')}`;
+			}
+		} else if (process.platform === 'darwin') {
+			log('Running: brew upgrade --cask devtunnel');
+			const r = await runCapture('brew', ['upgrade', '--cask', 'devtunnel']);
+			ok = r.code === 0;
+			message = ok ? 'brew upgrade completed' : `brew exited with code ${r.code}: ${r.output.trim().split('\n').slice(-3).join(' | ')}`;
+		} else {
+			log('Downloading the latest devtunnel build');
+			({ ok, message } = await this.directDownloadUpgrade());
+		}
+
+		const after = await this.getVersion();
+		if (!ok) message += `. Upgrade manually: ${TunnelManager.upgradeCommand()}`;
+		return { ok, message, before, after };
+	}
+
 	/** Generate a random tunnel name */
 	static generateName(): string {
 		return `portal-${randomBytes(4).toString('hex')}`;
@@ -98,12 +278,19 @@ export class TunnelManager {
 			throw new Error('Tunnel is already running');
 		}
 
-		// Ensure tunnel exists
-		if (!this.tunnelExists(config.name)) {
-			this.createTunnel(config.name, config.allowAnonymous);
-		}
+		this.outdated = false;
+		this.setStatus({ state: 'starting', desired: true, detail: 'Connecting to devtunnel' });
+		this.saveConfig({ ...config, wasRunning: true });
 
-		this.saveConfig(config);
+		// Ensure tunnel exists
+		try {
+			if (!this.tunnelExists(config.name)) {
+				this.createTunnel(config.name, config.allowAnonymous);
+			}
+		} catch (e) {
+			this.scheduleRestart(`Tunnel setup failed: ${String(e).split('\n')[0]}`);
+			throw e;
+		}
 
 		return new Promise<string>((resolve, reject) => {
 			const proc = spawn('devtunnel', ['host', config.name], {
@@ -118,7 +305,9 @@ export class TunnelManager {
 				if (settled) return;
 				settled = true;
 				this.killProcess(true);
-				reject(new Error('Tunnel failed to start within 15 seconds'));
+				const reason = 'Tunnel failed to start within 15 seconds';
+				this.scheduleRestart(reason);
+				reject(new Error(reason));
 			}, 15000);
 
 			proc.stdout?.on('data', (data: Buffer) => {
@@ -129,6 +318,8 @@ export class TunnelManager {
 					settled = true;
 					clearTimeout(timeout);
 					this.url = match[1];
+					this.outdated = false;
+					this.setStatus({ state: 'running', desired: true, detail: 'Connected' });
 					this.setWasRunning(true);
 					resolve(this.url);
 				}
@@ -146,6 +337,7 @@ export class TunnelManager {
 				}
 				if (!settled) {
 					settled = true;
+					this.scheduleRestart(`Tunnel process error: ${err.message}`);
 					reject(err);
 				} else if (!this.expectedStops.has(proc)) {
 					this.scheduleRestart(`Tunnel process error: ${err.message}`);
@@ -162,6 +354,7 @@ export class TunnelManager {
 				const reason = `devtunnel exited${code === null ? '' : ` with code ${code}`}${output.trim() ? `: ${output.trim().slice(-500)}` : ''}`;
 				if (!settled) {
 					settled = true;
+					this.scheduleRestart(reason);
 					reject(new Error(reason));
 				} else {
 					this.scheduleRestart(reason);
@@ -176,6 +369,8 @@ export class TunnelManager {
 		this.clearRestartTimer();
 		this.setWasRunning(false);
 		this.killProcess(false);
+		this.outdated = false;
+		this.setStatus({ state: 'stopped', desired: false, detail: 'Stopped manually' });
 	}
 
 	/** Shutdown the tunnel process (preserves wasRunning for auto-restart on next launch) */
@@ -296,22 +491,36 @@ export class TunnelManager {
 
 	private scheduleRestart(reason: string): void {
 		if (!this.config?.wasRunning || this.restartTimer || this.restarting) return;
-		if (!this.isInstalled()) {
-			this.log?.(`[Tunnel] Cannot restart tunnel: devtunnel is not installed`);
-			this.notify?.('warning', 'Tunnel stopped and cannot restart because devtunnel is not installed.');
-			return;
-		}
-		if (!this.isLoggedIn()) {
-			this.log?.(`[Tunnel] Cannot restart tunnel: devtunnel is not logged in`);
-			this.notify?.('warning', 'Tunnel stopped and cannot restart because devtunnel is not logged in. Run devtunnel user login locally.');
+		if (this.outdated) return; // waiting for the user to upgrade devtunnel
+		if (TunnelManager.isOutdatedError(reason)) {
+			// Retrying can't succeed until the CLI is upgraded — stop the backoff loop.
+			if (!this.outdated) {
+				this.outdated = true;
+				this.setStatus({ state: 'needs_attention', desired: true, detail: 'The tunnel service requires a newer devtunnel CLI' });
+				this.log?.(`[Tunnel] devtunnel CLI is outdated — the tunnel service rejected it. Upgrade: ${TunnelManager.upgradeCommand()}`);
+				this.notify?.('warning', 'Tunnel stopped: the devtunnel CLI on the host is outdated. Upgrade it from the Portal console (or run ' + TunnelManager.upgradeCommand() + ').');
+				this.onOutdated?.(reason);
+			}
 			return;
 		}
 
 		this.restartFailures++;
 		const delayMs = Math.min(60_000, 1000 * Math.pow(2, Math.min(this.restartFailures - 1, 6)));
-		this.log?.(`[Tunnel] ${reason} — restarting in ${Math.round(delayMs / 1000)}s (attempt ${this.restartFailures})`);
+		const seconds = Math.round(delayMs / 1000);
+		let prerequisite = '';
+		if (!this.isInstalled()) prerequisite = 'devtunnel is not installed';
+		else if (!this.isLoggedIn()) prerequisite = 'devtunnel is not logged in; run devtunnel user login';
+		this.log?.(`[Tunnel] ${reason}${prerequisite ? ` (${prerequisite})` : ''} — retrying in ${seconds}s (attempt ${this.restartFailures})`);
+		this.setStatus({
+			state: prerequisite ? 'needs_attention' : 'retrying',
+			desired: true,
+			detail: `${prerequisite ? `${prerequisite}; ` : ''}${reason}. Retrying in ${seconds}s`,
+			retryAt: Date.now() + delayMs,
+		});
 		if (this.restartFailures === 1) {
-			this.notify?.('info', 'Tunnel disconnected — reconnecting...');
+			this.notify?.(prerequisite ? 'warning' : 'info', prerequisite
+				? `Tunnel is down: ${prerequisite}. Portal will keep retrying.`
+				: 'Tunnel disconnected — reconnecting...');
 		} else if (this.restartFailures >= 5 && !this.failureBannerShown) {
 			this.failureBannerShown = true;
 			this.notify?.('warning', `Tunnel is still down after ${this.restartFailures} reconnect attempts. Portal will keep retrying; check devtunnel locally if this continues.`);
@@ -331,6 +540,7 @@ export class TunnelManager {
 			const newUrl = await this.start(config);
 			this.restartFailures = 0;
 			this.failureBannerShown = false;
+			this.setStatus({ state: 'running', desired: true, detail: 'Connected' });
 			this.log?.(`[Tunnel] Restarted: ${newUrl}`);
 			this.onRestart?.(newUrl);
 			this.notify?.('info', `Tunnel reconnected: ${newUrl}`);

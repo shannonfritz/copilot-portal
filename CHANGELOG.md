@@ -15,6 +15,12 @@ All notable changes to Copilot Portal are documented here.
 - **Tunnels stay up** — a failed health-check restart no longer clears the user's "tunnel should be running" intent, which previously disabled auto-restart permanently after a single failure.
 - **Crash recovery** — if `devtunnel host` exits on its own, the health check now restarts it. Previously the loop guarded on a live process handle and became a permanent no-op.
 - **Restart backoff and banners** — restarts use exponential backoff (capped at 60s), and the portal now toasts a banner when a tunnel drops, escalating to a warning after repeated failures or when devtunnel is missing/logged out.
+- **devtunnel upgrades** — when the tunnel service rejects an outdated devtunnel CLI, Portal stops the futile retry loop, shows a banner, and offers `[y] Upgrade now` in the console. It upgrades without admin rights (winget, `brew upgrade --cask`, or a direct download on Linux), then restarts the tunnel. `[u] Check Updates` now also reports the devtunnel version.
+- **Tunnel auto-start recovery** — a saved auto-start tunnel now retries after Portal starts or the tunnel drops, including when devtunnel is temporarily missing or logged out. A compact third status dot shows stopped, starting, running, retrying, or needs-attention state; hover for the reason and retry detail.
+
+### 💬 Chat
+- **Stopped `ask_user` prompts stay gone** — pressing Stop during a question only dismissed it in the browser; the server kept it pending, so it reappeared after the next reply and answering it went nowhere (the message had to be resent). Abandoned prompts are now cleared on Stop and at turn end.
+- **Echoed tool commands stay readable** — rows in the collapsed "N tools ran" summary now have a `▸ show full` toggle that reveals the tool's full arguments with a copy button, so "run the commands above" stays actionable after the tool card collapses.
 
 ### 🔄 Reconnect fidelity
 - **`ask_user` prompts no longer arrive alone** — returning to a backgrounded tab paused at a question showed the prompt but none of the reasoning or agent messages before it. The history replay is now adopted when a turn is paused at an `ask_user`, instead of being rejected as a lagging read.
@@ -27,6 +33,7 @@ All notable changes to Copilot Portal are documented here.
 - **CLI + SDK updated** *(rc.3)* — bundled `@github/copilot` bumped to 1.0.86 and `@github/copilot-sdk` to 1.0.14, matching npm latest for the container image.
 
 ### 🔧 Stability
+- **Avoid duplicate startup tabs** — auto-launch waits 15 seconds after readiness and skips opening a browser if a Portal client is already connected; manual `[l]` still opens immediately and cancels the pending auto-launch.
 - **In-app Restart now reconciles dependencies** — the portal's Restart button relaunches through the launcher, bypassing `start-portal.cmd` and its dependency check. The launcher now performs the same version-stamp check and `npm install`, so an update finishes on the restart instead of surfacing a stale-dependency refresh on the next manual launch.
 - **`start-portal.sh` parity** — the shell launcher now uses the same dependency version-stamp drift check as `start-portal.cmd` rather than only checking whether `node_modules` exists.
 - **Container startup fix** *(rc.2)* — the new launcher dependency check is skipped in container mode. The image bakes `node_modules` at build time with `npm ci` and ships no `package-lock.json` or `patch.mjs`, so the check's `npm install` failed on the postinstall hook and crashed the container on boot. A failed refresh elsewhere is now non-fatal too.

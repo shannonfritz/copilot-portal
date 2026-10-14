@@ -30,6 +30,26 @@ brew install --cask devtunnel
 curl -sL https://aka.ms/DevTunnelCliInstall | bash
 ```
 
+### Upgrading
+
+The tunnel service periodically stops accepting older CLI versions ("You are using an older version of the devtunnel CLI"). When that happens, Portal stops retrying, shows a warning banner, and offers **`[y] Upgrade now`** in the console. After the upgrade it restarts the tunnel. `[u] Check Updates` also reports the installed vs. available devtunnel version.
+
+Portal upgrades without admin rights:
+
+| Platform | Method |
+|----------|--------|
+| Windows | `winget upgrade Microsoft.devtunnel` (per-user package). Falls back to a direct download if devtunnel wasn't installed by winget. |
+| macOS | `brew upgrade --cask devtunnel` |
+| Linux | Downloads the latest binary over the existing one (only if that location is user-writable) |
+
+The running tunnel is stopped first, because Windows locks the running exe. If the automatic upgrade fails, Portal prints the manual command.
+
+### Auto-start recovery
+
+When a tunnel has previously been started, Portal remembers that it should be running and attempts to reconnect on startup. Failed starts and unexpected disconnects are retried with exponential backoff, capped at 60 seconds. Missing installation or login is shown as a needs-attention status while retries continue; an outdated CLI still requires an upgrade.
+
+The small three-dot status indicator in the Portal header shows Portal, Copilot, and tunnel connectivity. Hover over the dots to see the tunnel state and latest retry reason. Press `[t]` in the Portal console to stop the tunnel or cancel automatic retries.
+
 ## One-Time Setup
 
 ```bash

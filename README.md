@@ -88,7 +88,7 @@ While the server is running, press a key in the terminal:
 | **t** | Start/stop tunnel | **T** | Security reset |
 | | | **x** | Exit |
 
-**Auto-launch** (Shift+L) toggles whether the browser opens automatically when the server is ready. It's on by default; turn it off if you'd rather reuse an already-open tab (handy when restarting during development).
+**Auto-launch** (Shift+L) toggles whether the browser opens automatically on startup. It's on by default. After the server is ready (or a 15-second readiness timeout), Portal waits another 15 seconds for restored browser tabs to reconnect, then opens a browser only if no client is connected. Press **l** to open immediately; doing so cancels the pending automatic launch.
 
 **Tunnel** creates a DevTunnel for remote access (HTTPS from anywhere). Press **t** to start, **t** again to stop. First time, it asks about access settings. The tunnel auto-restarts after a server restart.
 
