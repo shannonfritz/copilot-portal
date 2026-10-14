@@ -3005,7 +3005,7 @@ export default function App() {
 						setToolEvents((prev) => [...prev, { id: `ts-${event.toolCallId ?? Date.now()}`, type: 'tool_start', toolCallId: event.toolCallId, toolName: event.toolName, mcpServerName: event.mcpServerName, displayLabel: event.displayLabel, intentionSummary: intention, content: event.content, argsContent: event.content, timestamp: event.timestamp ?? Date.now() }]);
 					}
 				} else if (event.type === 'tool_complete') {
-					setToolEvents((prev) => prev.map(te => te.toolCallId === event.toolCallId ? { ...te, type: 'tool_complete' as const, content: event.content } : te));
+					setToolEvents((prev) => prev.map(te => te.toolCallId === event.toolCallId && te.type === 'tool_start' ? { ...te, type: 'tool_complete' as const, content: event.content } : te));
 					// A tool may return inline image content (e.g. an MCP `view_image` tool).
 					// Surface it as a standalone assistant image message so it renders in the
 					// conversation (reuses the existing <img>+lightbox path). These arrive on

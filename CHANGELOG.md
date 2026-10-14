@@ -32,6 +32,7 @@ All notable changes to Copilot Portal are documented here.
 ### 🔗 SDK
 - **Stable compatibility baseline** — local validation now targets CLI 1.0.97 / SDK 1.0.21; ask-user callback types are derived from the public session configuration and quota calls use the current RPC signature.
 - **Live shell output** — handles append-only `tool.shell_output`, deduplicates chunks and retains a bounded 64K-character tail per active tool, with legacy snapshot support.
+- **Accurate tool counts** — completing a streamed tool no longer turns its output row into an extra unnamed tool in the conversation summary.
 - **Truthful model selection** — reflects the applied model rather than an optimistic selection, reports queued changes and failures, and asks before compacting when a switch requires a smaller context window.
 - **Runtime-first session recovery** — normal resumes leave transcripts to the CLI's interrupted-work recovery; legacy tool repair is only attempted after a specific orphaned-tool resume failure in an owned runtime, never before joining a shared session.
 - **CLI + SDK updated** *(rc.3)* — bundled `@github/copilot` bumped to 1.0.86 and `@github/copilot-sdk` to 1.0.14, matching npm latest for the container image.

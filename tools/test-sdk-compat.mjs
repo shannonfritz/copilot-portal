@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { build } from 'esbuild';
+import { readFile } from 'node:fs/promises';
+import { build, transform } from 'esbuild';
 
 // Exercise the actual TypeScript handlers without a CLI process or real transcript.
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -20,6 +21,27 @@ new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(
 	createRequire(new URL('../package.json', import.meta.url)), module, module.exports,
 );
 const { SessionHandle, SessionPool } = module.exports;
+
+{
+	const source = await readFile(new URL('../webui/src/App.tsx', import.meta.url), 'utf8');
+	const completion = source.match(/else if \(event.type === 'tool_complete'\) \{\s*(setToolEvents\([^\n]+);/);
+	const summary = source.slice(source.indexOf('function buildToolSummary('), source.indexOf('\ninterface ToolEvent {'));
+	assert.ok(completion, 'Live tool completion updater must be present');
+	const compiled = await transform(`${summary}\n${completion[1]}\nreturn buildToolSummary(getRows());`, { loader: 'ts' });
+	let rows = [
+		{ id: 'start', type: 'tool_start', toolCallId: 'ping', toolName: 'powershell', argsContent: '{"command":"ping -n 4 google.com"}', displayLabel: 'ping -n 4 google.com' },
+		{ id: 'output', type: 'tool_output', toolCallId: 'ping', content: 'Reply from google.com' },
+		{ id: 'other', type: 'tool_start', toolCallId: 'other', toolName: 'view' },
+	];
+	const run = new Function('event', 'setToolEvents', 'getRows', compiled.code);
+	const tools = run({ toolCallId: 'ping', content: 'success' }, update => { rows = update(rows); }, () => rows);
+	assert.equal(rows[1].type, 'tool_output');
+	assert.equal(rows[1].content, 'Reply from google.com');
+	assert.equal(rows[2].type, 'tool_start');
+	assert.equal(tools.filter(tool => tool.completed).length, 1);
+	assert.equal(tools[0].toolName, 'powershell');
+	assert.equal(tools[0].content, '{"command":"ping -n 4 google.com"}');
+}
 
 function handle(result = {}) {
 	const events = [];
