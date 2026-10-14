@@ -29,12 +29,13 @@ const { SessionHandle, SessionPool } = module.exports;
 	const render = await transform(`return (${output[1]});`, { loader: 'tsx', jsx: 'transform' });
 	const requireUI = createRequire(new URL('../webui/package.json', import.meta.url));
 	const { renderToStaticMarkup } = requireUI('react-dom/server');
-	const element = new Function('React', 'tc', render.code)(
-		requireUI('react'), { content: 'first line\nlast line' },
+	const element = new Function('React', 'tc', 'outputRef', 'followOutputRef', render.code)(
+		requireUI('react'), { content: '\r\n  \nfirst line\nlast line' }, null, { current: true },
 	);
 	const markup = renderToStaticMarkup(element);
-	assert.match(markup, /box-sizing:border-box/);
-	assert.match(markup, /<pre style="margin:0;font:inherit;line-height:1.5;white-space:pre-wrap;word-break:break-all">first line\nlast line<\/pre>/);
+	assert.match(markup, /max-height:calc\(6lh \+ 1rem \+ 2px\)/);
+	assert.match(markup, /<pre style="margin:0;font:inherit;line-height:inherit;white-space:pre-wrap;word-break:break-all">first line\nlast line<\/pre>/);
+	assert.match(source, /if \(tc.type === 'tool_output' && el && followOutputRef.current\) el.scrollTop = el.scrollHeight;/);
 	const completion = source.match(/else if \(event.type === 'tool_complete'\) \{\s*(setToolEvents\([^\n]+);/);
 	const summary = source.slice(source.indexOf('function buildToolSummary('), source.indexOf('\ninterface ToolEvent {'));
 	assert.ok(completion, 'Live tool completion updater must be present');

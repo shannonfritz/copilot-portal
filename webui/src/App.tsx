@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, memo } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback, memo } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -561,6 +561,13 @@ function ThoughtBubble({ reasoning, defaultExpanded = false }: { reasoning: stri
 const ToolEventBox = memo(function ToolEventBox({ tc }: { tc: ToolEvent }) {
 	const [expanded, setExpanded] = useState(false);
 	const [elapsed, setElapsed] = useState(0);
+	const outputRef = useRef<HTMLDivElement>(null);
+	const followOutputRef = useRef(true);
+
+	useLayoutEffect(() => {
+		const el = outputRef.current;
+		if (tc.type === 'tool_output' && el && followOutputRef.current) el.scrollTop = el.scrollHeight;
+	}, [tc.type, tc.content]);
 
 	useEffect(() => {
 		if (tc.type !== 'tool_start') return;
@@ -569,8 +576,13 @@ const ToolEventBox = memo(function ToolEventBox({ tc }: { tc: ToolEvent }) {
 		return () => clearInterval(timer);
 	}, [tc.type, tc.timestamp]);
 	if (tc.type === 'tool_output') return (
-		<div className="chat-scroll mb-1 shrink-0 rounded-lg border px-3 py-2 text-xs font-mono" style={{ borderColor: 'var(--border)', background: 'var(--muted-tint)', color: 'var(--text-muted)', maxHeight: '120px', overflowY: 'auto', boxSizing: 'border-box' }}>
-			<pre style={{ margin: 0, font: 'inherit', lineHeight: '1.5', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{tc.content}</pre>
+		<div
+			ref={outputRef}
+			onScroll={(e) => { const el = e.currentTarget; followOutputRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4; }}
+			className="chat-scroll mb-1 shrink-0 rounded-lg border px-3 py-2 text-xs font-mono"
+			style={{ borderColor: 'var(--border)', background: 'var(--muted-tint)', color: 'var(--text-muted)', maxHeight: 'calc(6lh + 1rem + 2px)', lineHeight: '1.5', overflowY: 'auto', boxSizing: 'border-box' }}
+		>
+			<pre style={{ margin: 0, font: 'inherit', lineHeight: 'inherit', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{tc.content?.replace(/^(?:[ \t]*\r?\n)+/, '')}</pre>
 		</div>
 	);
 	if (tc.type === 'intent') return (
