@@ -8,9 +8,13 @@ import type {
 	SessionContext,
 	PermissionRequest,
 	PermissionRequestResult,
-	UserInputRequest,
-	UserInputResponse,
+	SessionConfig,
+	ResumeSessionConfig,
 } from '@github/copilot-sdk';
+
+type UserInputHandler = NonNullable<SessionConfig['onUserInputRequest']>;
+type UserInputRequest = Parameters<UserInputHandler>[0];
+type UserInputResponse = Awaited<ReturnType<UserInputHandler>>;
 
 // SDK compatibility: getMessages() → getEvents() in copilot-sdk 1.0+
 let _sessionApiLogged = false;
@@ -204,6 +208,8 @@ export interface PortalEvent {
 	type: 'delta' | 'idle' | 'message_end' | 'error' | 'approval_request' | 'approval_resolved' | 'input_request' | 'tool_call' | 'tool_start' | 'tool_complete' | 'tool_update' | 'intent' | 'session_switched' | 'session_not_found' | 'session_renamed' | 'thinking' | 'reasoning_delta' | 'sync' | 'model_changed' | 'rules_list' | 'history_meta' | 'history_user' | 'history_image' | 'cli_approval_pending' | 'cli_approval_resolved' | 'cli_input_pending' | 'cli_input_resolved' | 'turn_stopping' | 'history_start' | 'history_end' | 'session_context_updated' | 'session_created' | 'session_deleted' | 'session_shield_changed' | 'approve_all_changed' | 'warning' | 'info' | 'session_usage' | 'context_usage' | 'cli_status';
 	content?: string;
 	role?: 'user' | 'assistant';
+	outputSnapshot?: boolean;
+	modelSwitchConfirmation?: { model: string; message: string };
 	intermediate?: boolean; // true for assistant.message events that were mid-turn (history replay)
 	timestamp?: number; // ms epoch — set on history events if the SDK provides it
 	toolSummary?: ToolSummaryEntry[];
@@ -584,6 +590,9 @@ export class SessionHandle {
 		// Re-emit any tools still in flight so a mid-turn reconnect re-renders their boxes
 		// (the thinking dot alone left them missing until the next live event).
 		for (const te of this.inFlightToolEvents.values()) events.push(te);
+		for (const [toolCallId, output] of this.shellOutputs) {
+			events.push({ type: 'tool_call', toolCallId, content: output.text, outputSnapshot: true });
+		}
 		if (this.activeReasoningBuffer) events.push({ type: 'reasoning_delta', content: this.activeReasoningBuffer });
 		if (this.activeDeltaBuffer) events.push({ type: 'delta', content: this.activeDeltaBuffer });
 		if (this.cliApprovalSummary) events.push({ type: 'cli_approval_pending', content: this.cliApprovalSummary });
@@ -1467,10 +1476,43 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		}
 	}
 
-	async setModel(model: string): Promise<void> {
-		await this.session.setModel(model);
-		// SDK fires session.model_change → onModelChange handles broadcast
-		this.currentModel = model;
+	private pendingModelConfirmation: string | null = null;
+
+	async setModel(model: string, compact = false): Promise<void> {
+		if (compact) {
+			if (this.pendingModelConfirmation !== model) throw new Error('Model confirmation expired. Select the model again.');
+			if (this.isTurnActive) throw new Error('Wait for the current turn to finish before compacting and changing models.');
+		}
+		this.pendingModelConfirmation = null;
+		if (compact) await this.session.rpc.history.compact();
+		const result = await this.session.rpc.model.switchTo({
+			modelId: model,
+			runCompactionPreflight: true,
+			deferIfModelChangeQueued: true,
+		});
+		if (result.warning) this.broadcast({ type: 'warning', content: result.warning });
+		if (result.persistenceError) this.broadcast({ type: 'warning', content: result.persistenceError });
+		for (const warning of result.deprecationWarnings ?? []) this.broadcast({ type: 'warning', content: warning });
+		if (result.confirmation) {
+			this.pendingModelConfirmation = model;
+			const c = result.confirmation;
+			this.broadcast({
+				type: 'info',
+				modelSwitchConfirmation: {
+					model,
+					message: `Switching to ${c.targetModelDisplayName} requires compacting this conversation (${c.currentTokens} tokens; target limit ${c.targetLimit}). Compact now and retry the switch?`,
+				},
+			});
+			return;
+		}
+		if (result.deferred) {
+			this.broadcast({ type: 'info', content: result.message ?? 'Model change queued until the current work finishes.' });
+			return;
+		}
+		if (result.message) this.broadcast({ type: 'info', content: result.message });
+		// Read the applied state, not the requested ID: a switch can be declined.
+		const current = await this.session.rpc.model.getCurrent();
+		if (current.modelId) this.onModelChange({ modelId: current.modelId });
 	}
 
 	/** Set an explicit, user-chosen session name (sticky — the CLI's auto-summary won't overwrite it). */
@@ -1945,6 +1987,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			result?: ToolResultShape;
 		};
 		if (d.toolCallId) this.inFlightToolEvents.delete(d.toolCallId);
+		if (d.toolCallId) this.shellOutputs.delete(d.toolCallId);
 		this.log(`[Session] Tool complete (${this.toolsInFlight} remaining): ${d.toolCallId}`);
 		if (d.success === false && d.error?.message) {
 			this.log(`[Session] ⚠ Tool failed: ${d.error.message}`);
@@ -2055,9 +2098,23 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		this.broadcast({ type: 'tool_complete', toolCallId: d.toolCallId, content: 'failed' });
 	}
 
+	private shellOutputs = new Map<string, { text: string; sequence: number }>();
+
+	private onToolShellOutput(data: unknown): void {
+		const d = data as { toolCallId: string; text: string; sequence: number };
+		const previous = this.shellOutputs.get(d.toolCallId);
+		if (previous && d.sequence <= previous.sequence) return;
+		const text = ((previous?.text ?? '') + d.text).slice(-64 * 1024);
+		this.shellOutputs.set(d.toolCallId, { text, sequence: d.sequence });
+		this.broadcast({ type: 'tool_call', toolCallId: d.toolCallId, content: text, outputSnapshot: true, ...this.agentTag() });
+	}
+
 	private onToolExecutionPartialResult(data: unknown): void {
-		const d = data as { toolCallId?: string; output?: string };
-		if (d.output) this.broadcast({ type: 'tool_call', toolCallId: d.toolCallId, content: d.output });
+		const d = data as { toolCallId?: string; partialOutput?: string; output?: string };
+		// New runtimes may emit both formats. Prefer their append-only stream.
+		if (d.toolCallId && this.shellOutputs.has(d.toolCallId)) return;
+		const text = d.partialOutput ?? d.output;
+		if (text) this.broadcast({ type: 'tool_call', toolCallId: d.toolCallId, content: text.slice(-64 * 1024), outputSnapshot: true });
 	}
 
 	private onSessionResume(data: unknown): void {
@@ -2234,6 +2291,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	}
 
 	private onSessionIdle(): void {
+		this.shellOutputs.clear();
 		this.isTurnActive = false;
 		if (this.turnProbeTimer) { clearTimeout(this.turnProbeTimer); this.turnProbeTimer = null; }
 		this.activeDeltaBuffer = '';
@@ -2444,6 +2502,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		const d = data as { modelId?: string; newModel?: string };
 		const model = d.newModel ?? d.modelId;
 		if (model) {
+			this.pendingModelConfirmation = null;
 			this.currentModel = model;
 			this.log(`[Session] Model changed: ${model}`);
 			this.broadcast({ type: 'model_changed', model });
@@ -2544,6 +2603,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		'assistant.usage',
 		'pending_messages.modified',
 		'tool.execution_partial_result',
+		'tool.shell_output',
 		'session.background_tasks_changed',
 		// Handler-less, high-frequency: the CLI fires this several times per connect as
 		// each MCP server's tool list settles. The final tool state is already summarized
@@ -2567,6 +2627,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		'subagent.started':                 (d) => this.onSubagentStarted(d),
 		'subagent.failed':                  (d) => this.onSubagentFailed(d),
 		'tool.execution_partial_result':    (d) => this.onToolExecutionPartialResult(d),
+		'tool.shell_output':                (d) => this.onToolShellOutput(d),
 		'session.resume':                   (d) => this.onSessionResume(d),
 		'session.start':                    (d) => this.onSessionStart(d),
 		'session.context_changed':          (d) => this.onSessionContextChanged(d),
@@ -2599,6 +2660,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		this.deltasSent = false;
 		this.toolsInFlight = 0;
 		this.inFlightToolEvents.clear();
+		this.shellOutputs.clear();
 		this.session.on((event) => {
 			if (this.sessionGeneration !== gen) return;
 			// History cache: mirror persisted live events into the raw-event mirror so the
@@ -2800,7 +2862,7 @@ export class SessionPool {
 	async getStatus() { return this.client.getStatus(); }
 	async getAuthStatus() { return this.client.getAuthStatus(); }
 	async listModels() { return this.client.listModels(); }
-	async getQuota() { return this.client.rpc.account.getQuota(); }
+	async getQuota() { return this.client.rpc.account.getQuota({}); }
 	async addMcpServer(name: string, config: { command: string; args: string[]; tools?: string[]; env?: Record<string, string> }): Promise<void> {
 		await this.client.rpc.mcp.config.add({ name, config: { ...config, tools: config.tools ?? ['*'] } });
 		this.log(`[Pool] MCP server added: ${name}`);
@@ -3219,8 +3281,8 @@ export class SessionPool {
 		this.log(`[Pool] Connecting: ${sessionId.slice(0, 8)}...`);
 		// Phase timing (log-only) — isolate where a slow cold open spends its time.
 		const _t0 = Date.now();
-		// Repair any orphaned tool_use events before the SDK loads the session
-		await this.repairOrphanedTools(sessionId);
+		// Let the runtime distinguish interrupted work from live work owned by
+		// another client. Never rewrite a shared runtime's transcript before joining.
 		const _tRepair = Date.now();
 		// Fetch the session's original CWD — resumeSession defaults to process.cwd() if not specified
 		const allSessions = await this.client.listSessions();
@@ -3233,13 +3295,25 @@ export class SessionPool {
 			this.log(`[Pool] Resuming ${sessionId.slice(0, 8)} — connecting ${mcpNames.length} MCP server(s): ${mcpNames.join(', ')}…`);
 		}
 		let handle!: SessionHandle;
-		const session = await this.client.resumeSession(sessionId, {
+		const resumeConfig: ResumeSessionConfig = {
 			workingDirectory: sessionCwd,
 			enableConfigDiscovery: true,
 			mcpServers,
+			allowTranscriptRecovery: true,
+			continuePendingWork: false,
 			onPermissionRequest: (req) => handle.handlePermissionRequest(req),
 			onUserInputRequest: (req) => handle.handleUserInputRequest(req),
-		});
+		};
+		let session: CopilotSession;
+		try {
+			session = await this.client.resumeSession(sessionId, resumeConfig);
+		} catch (e) {
+			const message = String(e);
+			if (this.shared || !(message.includes('tool_use') && message.includes('tool_result'))) throw e;
+			this.log(`[Pool] Runtime recovery failed; attempting legacy tool repair: ${message}`);
+			await this.repairOrphanedTools(sessionId);
+			session = await this.client.resumeSession(sessionId, resumeConfig);
+		}
 		const _tResume = Date.now();
 		this.log(`[Pool] connect phases ${sessionId.slice(0, 8)}: repair=${_tRepair - _t0}ms listSessions=${_tList - _tRepair}ms resumeSession=${_tResume - _tList}ms`);
 		handle = new SessionHandle(

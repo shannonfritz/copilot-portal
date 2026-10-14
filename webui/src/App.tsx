@@ -3070,9 +3070,16 @@ export default function App() {
 					// Store intention summary for matching with tool_start
 					if (event.intentionSummary && event.toolCallId) {
 						intentionMapRef.current.set(event.toolCallId, event.intentionSummary);
-					} else if (!event.intentionSummary) {
+					} else if (!event.intentionSummary && event.content) {
 						// tool_output (partial result streaming)
-						setToolEvents((prev) => [...prev, { id: `to-${Date.now()}`, type: 'tool_output', toolCallId: event.toolCallId, content: event.content, timestamp: Date.now() }]);
+						setToolEvents((prev) => {
+							const id = event.outputSnapshot ? `to-${event.toolCallId}` : `to-${Date.now()}-${prev.length}`;
+							const output: ToolEvent = { id, type: 'tool_output', toolCallId: event.toolCallId, content: event.content, timestamp: Date.now() };
+							if (event.outputSnapshot && prev.some(te => te.type === 'tool_output' && te.toolCallId === event.toolCallId)) {
+								return prev.map(te => te.type === 'tool_output' && te.toolCallId === event.toolCallId ? { ...te, content: event.content } : te);
+							}
+							return [...prev, output];
+						});
 					}
 				} else if (event.type === 'idle') {
 					// Any remaining tool events not yet collapsed — exclude failed ones (they stay
@@ -3176,6 +3183,20 @@ export default function App() {
 				} else if (event.type === 'reload') {
 					// Server switched CLI mode — reload to reconnect cleanly
 					window.location.reload();
+				} else if (event.modelSwitchConfirmation) {
+					const confirmation = event.modelSwitchConfirmation;
+					const socket = wsRef.current;
+					setMcpConfirm({
+						message: confirmation.message,
+						onConfirm: () => {
+							setMcpConfirm(null);
+							if (socket !== wsRef.current || socket?.readyState !== WebSocket.OPEN) {
+								setNotification({ type: 'warning', message: 'Session changed or disconnected. Select the model again.' });
+								return;
+							}
+							socket.send(JSON.stringify({ type: 'set_model', content: confirmation.model, compact: true }));
+						},
+					});
 				} else if (event.type === 'warning' || event.type === 'info') {
 					setNotification(prev => {
 						if (prev && prev.type === event.type && prev.message === (event.content ?? '')) {
@@ -3656,9 +3677,9 @@ export default function App() {
 	}, [draftSession, activeModel]);
 
 	const changeModel = useCallback((modelId: string) => {
-		setActiveModel(modelId);
+		if (draftSession) { setActiveModel(modelId); return; }
 		wsRef.current?.send(JSON.stringify({ type: 'set_model', content: modelId }));
-	}, []);
+	}, [draftSession]);
 
 	const applyUpdates = useCallback(async () => {
 		setUpdateStatus(prev => prev ? { ...prev, applying: true, error: null } : prev);

@@ -461,6 +461,7 @@ export class PortalServer {
 				approved?: boolean;
 				answer?: string;
 				wasFreeform?: boolean;
+				compact?: boolean;
 				kind?: string;
 				pattern?: string;
 				ruleId?: string;
@@ -497,7 +498,10 @@ export class PortalServer {
 			} else if (msg.type === 'stop') {
 				handle.abort().catch((e) => this.log(`[${clientId}] abort error: ${e}`));
 			} else if (msg.type === 'set_model' && msg.content) {
-				handle.setModel(msg.content).catch((e) => this.log(`[${clientId}] setModel error: ${e}`));
+				handle.setModel(msg.content, msg.compact === true).catch((e) => {
+					this.log(`[${clientId}] setModel error: ${e}`);
+					if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'warning', content: `Model change failed: ${String(e)}` }));
+				});
 			} else if (msg.type === 'approval_response' && msg.requestId != null) {
 				handle.resolveApproval(msg.requestId, msg.approved ?? false);
 			} else if (msg.type === 'approval_response_always' && msg.requestId != null && msg.kind && msg.pattern) {

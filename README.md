@@ -193,6 +193,8 @@ npm run build        # build server + web UI
 npm run package      # create release zip
 ```
 
+Run `node tools/test-sdk-compat.mjs` for offline regressions covering shell output, model-switch outcomes/confirmation, and runtime-first interrupted-session recovery. These tests do not launch the CLI or modify real session transcripts.
+
 ### Versioning
 
 - **Version** (`v0.8.0`) — semver in `package.json`, bumped for releases
