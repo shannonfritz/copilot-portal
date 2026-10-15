@@ -30,6 +30,7 @@ All notable changes to Copilot Portal are documented here.
 - **Windows paths stay literal** *(rc.3)* — ask-user/replayed text no longer decodes `\t`, `\n`, or `\f` inside Windows path-looking strings as tabs/newlines/form-feeds, so paths like `C:\tools\new\file.txt` remain intact.
 
 ### 🔗 SDK
+- **Measured context and honest effort** — the closed picker now shows the live session's token allowance (for example 272K), not just a context tier; unreported service-chosen effort is identified as server-managed rather than assigned a guessed level.
 - **Default settings labels** — sessions without explicit effort/context overrides now show runtime/model defaults instead of misleading “unknown” labels; explicitly reported values remain authoritative.
 - **Effort and context controls** — the existing model picker now exposes supported reasoning levels and context tiers, with effective settings on its single-line closed label and confirmation before context-reducing compaction.
 - **Auto-aware settings** — keeps Auto effort runtime-managed, shows only advertised routing preferences, and distinguishes pending/activating preferences from effective state.

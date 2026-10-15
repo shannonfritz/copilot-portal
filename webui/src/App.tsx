@@ -1694,8 +1694,8 @@ function SessionDrawer({
 							</div>
 							<div className="border-t px-3 py-2 space-y-2 text-xs" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
 								<div style={{ color: 'var(--text-muted)' }}>{draft ? 'Settings for the new session' : 'Effective settings'} · {currentModelName}</div>
-								{!draft && modelSettings && ((!isAuto && !modelSettings.reasoningEffort) || !modelSettings.contextTier) && (
-									<div style={{ color: 'var(--text-muted)' }}>Unset settings use runtime/model defaults. The runtime may not report a concrete default level or tier.</div>
+								{!draft && modelSettings && !modelSettings.reasoningEffort && (
+									<div style={{ color: 'var(--text-muted)' }}>Without an explicit effort, the service chooses the level and does not report it here. Select an effort to use a known level. Context size is the session's reported token allowance, not the model catalog maximum.</div>
 								)}
 								{modelSettingsError && <div role="alert" style={{ color: 'var(--warning)' }}>{modelSettingsError}</div>}
 								{!isAuto && effortOptions.length > 0 && (
@@ -1703,7 +1703,7 @@ function SessionDrawer({
 										<select aria-label="Reasoning effort" disabled={!draft && (!modelSettings || modelSettingsPending)} value={draft ? draftModelOptions.reasoningEffort ?? '' : modelSettings?.reasoningEffort ?? ''}
 											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
 											onChange={e => onChangeModel(currentModelId!, { reasoningEffort: e.target.value || null })}>
-											<option value="">Model default{currentModel?.defaultReasoningEffort ? ` (${currentModel.defaultReasoningEffort})` : ''}</option>
+											<option value="">{currentModel?.defaultReasoningEffort ? `Default (${currentModel.defaultReasoningEffort})` : 'Server-managed (level not reported)'}</option>
 											{!draft && modelSettings?.reasoningEffort && !effortOptions.includes(modelSettings.reasoningEffort) && <option value={modelSettings.reasoningEffort}>{modelSettings.reasoningEffort} (current)</option>}
 											{effortOptions.map(effort => <option key={effort} value={effort}>{effort}</option>)}
 										</select>

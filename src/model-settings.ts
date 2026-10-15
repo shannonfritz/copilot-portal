@@ -2,6 +2,7 @@ export interface ModelSettings {
 	modelId?: string;
 	reasoningEffort?: string;
 	contextTier?: 'default' | 'long_context';
+	contextTokenLimit?: number;
 	autoTier?: string;
 	pendingAutoTier?: string | null;
 	activatingAutoTier?: string | null;
@@ -61,8 +62,10 @@ export function modelSettingsLabel(settings: ModelSettings | null, model?: Model
 	const effort = effortLevel
 		? `${effortLevel[0].toUpperCase()}${effortLevel.slice(1)}${settings.reasoningEffort ? '' : ' (default)'}`
 		: settings.modelId === 'auto' ? 'Auto effort'
-		: 'Default effort';
-	const context = settings.contextTier === 'long_context' ? 'Long context'
-		: settings.contextTier === 'default' ? 'Standard context' : 'Default context';
+		: model && model.supportedReasoningEfforts?.length === 0 ? 'No effort control' : 'Server effort';
+	const limit = settings.contextTokenLimit;
+	const context = limit && Number.isFinite(limit) && limit > 0
+		? `${(limit / 1000).toLocaleString('en-US', { maximumFractionDigits: 3 })}K context`
+		: 'Context pending';
 	return `${effort} · ${context}`;
 }

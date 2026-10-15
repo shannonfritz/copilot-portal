@@ -27,13 +27,16 @@ const settingsCode = await transform(await readFile(new URL('../src/model-settin
 new Function('module', 'exports', settingsCode.code)(settingsModule, settingsModule.exports);
 const { modelSettingsLabel, parseModelOptions } = settingsModule.exports;
 
-assert.equal(modelSettingsLabel({ modelId: 'sonnet', reasoningEffort: 'high', contextTier: 'long_context' }), 'High · Long context');
-assert.equal(modelSettingsLabel({ modelId: 'auto', contextTier: 'default' }), 'Auto effort · Standard context');
+assert.equal(modelSettingsLabel({ modelId: 'sonnet', reasoningEffort: 'high', contextTier: 'long_context', contextTokenLimit: 936000 }), 'High · 936K context');
+assert.equal(modelSettingsLabel({ modelId: 'auto', contextTier: 'default', contextTokenLimit: 128000 }), 'Auto effort · 128K context');
 assert.equal(modelSettingsLabel(null), 'Settings loading');
-assert.equal(modelSettingsLabel({ modelId: 'sonnet', contextTier: 'default' }, { defaultReasoningEffort: 'medium' }), 'Medium (default) · Standard context');
-assert.equal(modelSettingsLabel({ modelId: 'sonnet' }, { supportedReasoningEfforts: ['high'] }), 'Default effort · Default context');
-assert.equal(modelSettingsLabel({ modelId: 'gpt-6-astra' }), 'Default effort · Default context');
-assert.equal(modelSettingsLabel({ modelId: 'auto' }), 'Auto effort · Default context');
+assert.equal(modelSettingsLabel({ modelId: 'sonnet', contextTokenLimit: 200000 }, { defaultReasoningEffort: 'medium' }), 'Medium (default) · 200K context');
+assert.equal(modelSettingsLabel({ modelId: 'sonnet' }, { supportedReasoningEfforts: ['high'] }), 'Server effort · Context pending');
+assert.equal(modelSettingsLabel({ modelId: 'gpt-6-astra', contextTokenLimit: 272000 }), 'Server effort · 272K context');
+assert.equal(modelSettingsLabel({ modelId: 'auto' }), 'Auto effort · Context pending');
+assert.equal(modelSettingsLabel({ reasoningEffort: 'high', contextTokenLimit: 1048576 }), 'High · 1,048.576K context');
+assert.equal(modelSettingsLabel({ contextTokenLimit: 0 }, { supportedReasoningEfforts: [] }), 'No effort control · Context pending');
+assert.equal(modelSettingsLabel({ contextTokenLimit: NaN }), 'Server effort · Context pending');
 assert.deepEqual(parseModelOptions({ reasoningEffort: null, contextTier: 'default' }), { reasoningEffort: null, contextTier: 'default' });
 for (const value of [null, [], { reasoningEffort: 7 }, { contextTier: 'huge' }, { autoTier: false }, { modelId: 'injected' }]) {
 	assert.throws(() => parseModelOptions(value));
@@ -63,9 +66,9 @@ for (const value of [null, [], { reasoningEffort: 7 }, { contextTier: 'huge' }, 
 	`);
 	const requireButton = createRequire(new URL('../webui/package.json', import.meta.url));
 	const buttonMarkup = requireButton('react-dom/server').renderToStaticMarkup(renderButton(
-		requireButton('react'), 'Claude Sonnet', modelSettingsLabel({ reasoningEffort: 'high', contextTier: 'long_context' }),
+		requireButton('react'), 'Claude Sonnet', modelSettingsLabel({ reasoningEffort: 'high', contextTier: 'long_context', contextTokenLimit: 936000 }),
 	));
-	assert.match(buttonMarkup, /title="Claude Sonnet · High · Long context"/);
+	assert.match(buttonMarkup, /title="Claude Sonnet · High · 936K context"/);
 	assert.match(buttonMarkup, /class="truncate"/);
 	assert.doesNotMatch(buttonMarkup, /<br/);
 	const panelCode = await transform(`return (${panel.getText(ast)});`, { loader: 'tsx', jsx: 'transform' });
@@ -161,6 +164,10 @@ function handle(result = {}) {
 		toolsInFlight: 1,
 		session: {
 			rpc: {
+				metadata: { async contextInfo(params) {
+					assert.deepEqual(params, { promptTokenLimit: 0, outputTokenLimit: 0 });
+					return { contextInfo: { limit: 272000 } };
+				} },
 				model: {
 					async switchTo(params) { calls.push(params); return result; },
 					async getCurrent() { return { modelId: result.modelId ?? 'old' }; },
@@ -263,6 +270,39 @@ function handle(result = {}) {
 	assert.equal(h.currentModel, 'new');
 	assert.equal(events.length, 1);
 	assert.equal(events[0].modelSettings.reasoningEffort, 'high');
+}
+{
+	const { h } = handle();
+	await h.refreshModelSettings();
+	assert.equal(h.modelSettings.contextTokenLimit, 272000);
+	h.session.rpc.metadata.contextInfo = async () => { throw new Error('Must reuse measured context for unchanged settings'); };
+	await h.refreshModelSettings();
+	assert.equal(h.modelSettings.contextTokenLimit, 272000);
+	h.onSessionUsageInfo({ tokenLimit: 200000, currentTokens: 50000 });
+	assert.equal(h.modelSettings.contextTokenLimit, 200000);
+	h.currentEventAgentId = 'subagent';
+	h.onSessionUsageInfo({ tokenLimit: 1000000 });
+	assert.equal(h.modelSettings.contextTokenLimit, 200000);
+}
+{
+	const { h, events } = handle();
+	const logs = [];
+	h.log = message => logs.push(message);
+	h.session.rpc.metadata.contextInfo = async () => { throw new Error('context not available'); };
+	await h.refreshModelSettings();
+	assert.equal(h.currentModel, 'old');
+	assert.equal(events.at(-1).modelSettings.contextTokenLimit, undefined);
+	assert.match(logs[0], /Could not read effective context limit/);
+	h.session.rpc.metadata.contextInfo = async () => ({ contextInfo: null });
+	await h.refreshModelSettings();
+	assert.equal(h.modelSettings.contextTokenLimit, undefined);
+	h.session.rpc.metadata.contextInfo = async () => ({ contextInfo: { limit: 128000 } });
+	await h.refreshModelSettings();
+	assert.equal(h.modelSettings.contextTokenLimit, 128000);
+	h.session.rpc.model.getCurrent = async () => ({ modelId: 'new', contextTier: 'long_context' });
+	h.session.rpc.metadata.contextInfo = async () => ({ contextInfo: { limit: 936000 } });
+	await h.refreshModelSettings();
+	assert.equal(h.modelSettings.contextTokenLimit, 936000);
 }
 {
 	const { h, calls, events } = handle({ confirmation: { targetModelDisplayName: 'New', currentTokens: 200, targetLimit: 100 } });

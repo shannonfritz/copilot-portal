@@ -1491,6 +1491,18 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		const session = this.session;
 		const request = ++this.modelStateRead;
 		const current = await session.rpc.model.getCurrent();
+		const cached = this.modelSettings;
+		let contextTokenLimit: number | undefined;
+		if (cached?.modelId === current.modelId && cached?.contextTier === current.contextTier && cached?.contextTokenLimit) {
+			contextTokenLimit = cached.contextTokenLimit;
+		} else {
+			try {
+				const { contextInfo } = await session.rpc.metadata.contextInfo({ promptTokenLimit: 0, outputTokenLimit: 0 });
+				if (contextInfo && contextInfo.limit > 0) contextTokenLimit = contextInfo.limit;
+			} catch (e) {
+				this.log(`[Session] Could not read effective context limit: ${e}`);
+			}
+		}
 		if (session !== this.session || request !== this.modelStateRead) return current;
 		const pending = this.pendingModelTarget;
 		if (pending && current.modelId === pending.model &&
@@ -1500,10 +1512,11 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			this.modelSettingsPending = false;
 			this.pendingModelTarget = null;
 		}
-		this.modelSettings = current;
+		const settings = { ...current, contextTokenLimit };
+		this.modelSettings = settings;
 		this.currentModel = current.modelId ?? null;
-		this.broadcast({ type: 'model_changed', model: current.modelId, modelSettings: current, modelSettingsPending: this.modelSettingsPending });
-		return current;
+		this.broadcast({ type: 'model_changed', model: current.modelId, modelSettings: settings, modelSettingsPending: this.modelSettingsPending });
+		return settings;
 	}
 
 	async getAutoRouting(): Promise<AutoRouting | null> {
@@ -2604,6 +2617,10 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 
 	private onSessionUsageInfo(data: unknown): void {
 		const d = data as { tokenLimit?: number; currentTokens?: number; systemTokens?: number; conversationTokens?: number; toolDefinitionsTokens?: number; messagesLength?: number };
+		if (!this.currentEventAgentId && this.modelSettings && d.tokenLimit && d.tokenLimit > 0) {
+			this.modelSettings = { ...this.modelSettings, contextTokenLimit: d.tokenLimit };
+			this.broadcast({ type: 'model_changed', model: this.currentModel ?? undefined, modelSettings: this.modelSettings, modelSettingsPending: this.modelSettingsPending });
+		}
 		this.broadcast({ type: 'context_usage', content: JSON.stringify(d) });
 	}
 
