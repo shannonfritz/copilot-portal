@@ -78,7 +78,7 @@ the TrueNAS Custom App walkthrough, sharing `/work` over SMB, and updates.
 
 ## Model settings
 
-The model picker's closed label shows the selected model, effective reasoning effort, and context tier on one line. Open it to change the model or its supported settings without adding controls to the main toolbar. Missing runtime values are shown as unknown (or the advertised model default), not inferred from the last requested change.
+The model picker's closed label shows the selected model, effective reasoning effort, and context tier on one line. Open it to change the model or its supported settings without adding controls to the main toolbar. When a successful runtime snapshot omits an effort or context override, the label shows Default effort / Default context (or the advertised model default); it does not guess a numeric effort or context size. While the runtime snapshot is unavailable, the label shows Settings loading rather than assuming defaults.
 
 Effort levels and long-context availability come from the runtime catalog. Long context can have different pricing; reducing context may require explicit compaction confirmation. Queued changes are marked inside the picker while the closed label retains the effective settings. Draft-session selections are applied before the first prompt.
 

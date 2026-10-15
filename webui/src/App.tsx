@@ -1694,6 +1694,9 @@ function SessionDrawer({
 							</div>
 							<div className="border-t px-3 py-2 space-y-2 text-xs" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
 								<div style={{ color: 'var(--text-muted)' }}>{draft ? 'Settings for the new session' : 'Effective settings'} · {currentModelName}</div>
+								{!draft && modelSettings && ((!isAuto && !modelSettings.reasoningEffort) || !modelSettings.contextTier) && (
+									<div style={{ color: 'var(--text-muted)' }}>Unset settings use runtime/model defaults. The runtime may not report a concrete default level or tier.</div>
+								)}
 								{modelSettingsError && <div role="alert" style={{ color: 'var(--warning)' }}>{modelSettingsError}</div>}
 								{!isAuto && effortOptions.length > 0 && (
 									<label className="flex items-center justify-between gap-2">Effort
@@ -1726,7 +1729,7 @@ function SessionDrawer({
 										<select aria-label="Context tier" disabled={!draft && (!modelSettings || modelSettingsPending)} value={selectedSettings?.contextTier ?? ''}
 											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
 											onChange={e => onChangeModel(currentModelId!, { contextTier: e.target.value as 'default' | 'long_context' })}>
-											{!selectedSettings?.contextTier && <option value="" disabled>Unknown</option>}
+											{!selectedSettings?.contextTier && <option value="" disabled>{modelSettings ? 'Runtime default' : 'Loading'}</option>}
 											<option value="default">Standard</option>
 											<option value="long_context" disabled={!currentModel?.supportsLongContext}>Long (tier pricing applies)</option>
 										</select>

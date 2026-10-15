@@ -31,7 +31,9 @@ assert.equal(modelSettingsLabel({ modelId: 'sonnet', reasoningEffort: 'high', co
 assert.equal(modelSettingsLabel({ modelId: 'auto', contextTier: 'default' }), 'Auto effort · Standard context');
 assert.equal(modelSettingsLabel(null), 'Settings loading');
 assert.equal(modelSettingsLabel({ modelId: 'sonnet', contextTier: 'default' }, { defaultReasoningEffort: 'medium' }), 'Medium (default) · Standard context');
-assert.equal(modelSettingsLabel({ modelId: 'sonnet' }, { supportedReasoningEfforts: ['high'] }), 'Effort unknown · Context unknown');
+assert.equal(modelSettingsLabel({ modelId: 'sonnet' }, { supportedReasoningEfforts: ['high'] }), 'Default effort · Default context');
+assert.equal(modelSettingsLabel({ modelId: 'gpt-6-astra' }), 'Default effort · Default context');
+assert.equal(modelSettingsLabel({ modelId: 'auto' }), 'Auto effort · Default context');
 assert.deepEqual(parseModelOptions({ reasoningEffort: null, contextTier: 'default' }), { reasoningEffort: null, contextTier: 'default' });
 for (const value of [null, [], { reasoningEffort: 7 }, { contextTier: 'huge' }, { autoTier: false }, { modelId: 'injected' }]) {
 	assert.throws(() => parseModelOptions(value));
@@ -91,6 +93,12 @@ for (const value of [null, [], { reasoningEffort: 7 }, { contextTier: 'huge' }, 
 	controls[1].props.onChange({ target: { value: 'long_context' } });
 	assert.deepEqual(changes, [['sonnet', { reasoningEffort: 'low' }], ['sonnet', { contextTier: 'long_context' }]]);
 	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, modelSettingsPending: true }))[0].props.disabled, true);
+	const defaultSettings = { modelId: 'sonnet' };
+	const defaultControls = selects(renderPanel(uiRequire('react'), { ...props, modelSettings: defaultSettings, selectedSettings: defaultSettings }));
+	assert.equal(defaultControls[0].props.value, '');
+	assert.equal(defaultControls[1].props.value, '');
+	assert.equal(defaultControls[1].props.children.flat().find(child => child?.props?.value === '').props.children, 'Runtime default');
+	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, modelSettings: null, selectedSettings: null }))[1].props.disabled, true);
 	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, isAuto: true, currentModel: {} })).length, 0);
 	const autoControls = selects(renderPanel(uiRequire('react'), {
 		...props, isAuto: true, currentModel: {}, currentModelId: 'auto',

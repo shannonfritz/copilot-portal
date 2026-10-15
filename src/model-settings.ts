@@ -61,8 +61,8 @@ export function modelSettingsLabel(settings: ModelSettings | null, model?: Model
 	const effort = effortLevel
 		? `${effortLevel[0].toUpperCase()}${effortLevel.slice(1)}${settings.reasoningEffort ? '' : ' (default)'}`
 		: settings.modelId === 'auto' ? 'Auto effort'
-		: !model || model.supportedReasoningEfforts?.length ? 'Effort unknown' : 'Default effort';
+		: 'Default effort';
 	const context = settings.contextTier === 'long_context' ? 'Long context'
-		: settings.contextTier === 'default' ? 'Standard context' : 'Context unknown';
+		: settings.contextTier === 'default' ? 'Standard context' : 'Default context';
 	return `${effort} · ${context}`;
 }
