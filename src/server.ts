@@ -17,6 +17,7 @@ import { collectVersionInventory, formatVersionInventory } from './versions.js';
 import { cliNodeOptions, cliSpawnEnv } from './cli-env.js';
 import type { PortalEvent, PortalInfo } from './session.js';
 import type { TunnelStatus } from './tunnel.js';
+import type { ModelOptions } from './model-settings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -287,7 +288,11 @@ export class PortalServer {
 				// Prefer SDK metadata context; for brand-new sessions it may not be
 				// written yet, so fall back to the cwd we allocated at create time.
 				const ctx = meta?.context ?? (handle.knownCwd ? { cwd: handle.knownCwd } : null);
-				ws.send(JSON.stringify({ type: 'session_switched', sessionId, context: ctx, summary: meta?.summary ?? null, startTime: meta?.startTime ?? null, model: handle.currentModel ?? null, agent: savedAgent, usage: handle.getSessionUsage(), serverBuild: __BUILD__ }));
+				ws.send(JSON.stringify({ type: 'session_switched', sessionId, context: ctx, summary: meta?.summary ?? null, startTime: meta?.startTime ?? null, model: handle.currentModel ?? null, modelSettings: handle.modelSettings, modelSettingsPending: handle.modelSettingsPending, agent: savedAgent, usage: handle.getSessionUsage(), serverBuild: __BUILD__ }));
+				void handle.refreshModelSettings().catch(e => {
+					this.log(`[${clientId}] model settings refresh failed: ${e}`);
+					if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'warning', content: `Could not read model settings: ${String(e)}` }));
+				});
 				ws.send(JSON.stringify({ type: 'tunnel_status', status: this.tunnelStatus }));
 				// Re-select saved agent if the SDK session doesn't have it (reconnect resets agent)
 				if (savedAgent) {
@@ -311,7 +316,7 @@ export class PortalServer {
 					setTimeout(() => {
 						if (cancelled || ws.readyState !== WebSocket.OPEN) return;
 						if (handle.currentModel) {
-							ws.send(JSON.stringify({ type: 'model_changed', model: handle.currentModel }));
+							ws.send(JSON.stringify({ type: 'model_changed', model: handle.currentModel, modelSettings: handle.modelSettings, modelSettingsPending: handle.modelSettingsPending }));
 						}
 					}, 1000);
 				}
@@ -462,6 +467,7 @@ export class PortalServer {
 				answer?: string;
 				wasFreeform?: boolean;
 				compact?: boolean;
+				modelOptions?: ModelOptions;
 				kind?: string;
 				pattern?: string;
 				ruleId?: string;
@@ -498,9 +504,10 @@ export class PortalServer {
 			} else if (msg.type === 'stop') {
 				handle.abort().catch((e) => this.log(`[${clientId}] abort error: ${e}`));
 			} else if (msg.type === 'set_model' && msg.content) {
-				handle.setModel(msg.content, msg.compact === true).catch((e) => {
+				handle.setModel(msg.content, msg.compact === true, msg.modelOptions).catch((e) => {
 					this.log(`[${clientId}] setModel error: ${e}`);
 					if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'warning', content: `Model change failed: ${String(e)}` }));
+					void handle.refreshModelSettings().catch(error => this.log(`[${clientId}] model settings refresh failed: ${error}`));
 				});
 			} else if (msg.type === 'approval_response' && msg.requestId != null) {
 				handle.resolveApproval(msg.requestId, msg.approved ?? false);
@@ -1088,6 +1095,9 @@ export class PortalServer {
 							premium: !!m.billing?.is_premium || m.modelPickerPriceCategory === 'high',
 							multiplier: m.billing?.multiplier ?? computedMultiplier,
 							priceCategory: m.modelPickerPriceCategory ?? null,
+							supportedReasoningEfforts: m.capabilities?.supports?.reasoningEffort ? m.supportedReasoningEfforts : [],
+							defaultReasoningEffort: m.defaultReasoningEffort,
+							supportsLongContext: !!m.billing?.tokenPrices?.longContext || m.supportedContextTiers?.includes('long_context') === true,
 						};
 					});
 				if (this.portalInfo) this.portalInfo = { ...this.portalInfo, models };
@@ -1107,6 +1117,20 @@ export class PortalServer {
 					context: s.context,
 				})));
 			} catch (e) {
+				this.sendJson(res, 500, { error: String(e) });
+			}
+			return;
+		}
+
+		const modelSettingsMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/model-settings$/);
+		if (modelSettingsMatch && method === 'GET') {
+			const handle = this.pool.getHandle(modelSettingsMatch[1]);
+			if (!handle) { this.sendJson(res, 404, { error: 'Session is not connected' }); return; }
+			try {
+				const [settings, autoRouting] = await Promise.all([handle.refreshModelSettings(), handle.getAutoRouting()]);
+				this.sendJson(res, 200, { settings, autoRouting });
+			} catch (e) {
+				this.log(`[API] Model settings failed: ${e}`);
 				this.sendJson(res, 500, { error: String(e) });
 			}
 			return;
@@ -1291,7 +1315,7 @@ export class PortalServer {
 
 		if (url.pathname === '/api/sessions' && method === 'POST') {
 			const body = await this.readBody(req);
-			const { sessionId, workingDirectory } = JSON.parse(body || '{}') as { sessionId?: string; workingDirectory?: string };
+			const { sessionId, workingDirectory, model, modelOptions } = JSON.parse(body || '{}') as { sessionId?: string; workingDirectory?: string; model?: string; modelOptions?: ModelOptions };
 			try {
 				// Validate workingDirectory if provided
 				let resolvedCwd: string | undefined;
@@ -1305,6 +1329,13 @@ export class PortalServer {
 					this.sendJson(res, 200, { sessionId });
 				} else {
 					const handle = await this.pool.create(resolvedCwd);
+					try {
+						if (model) await handle.setModel(model, false, modelOptions);
+					} catch (e) {
+						try { await this.pool.deleteSession(handle.sessionId); }
+						catch (cleanupError) { this.log(`[API] Could not clean up failed new session ${handle.sessionId}: ${cleanupError}`); }
+						throw e;
+					}
 					const newId = handle.sessionId;
 					// Broadcast so other clients' pickers update
 					const sessions = await this.pool.listSessions().catch(() => []);
@@ -2701,6 +2732,9 @@ export class PortalServer {
 							premium: !!m.billing?.is_premium || m.modelPickerPriceCategory === 'high',
 							multiplier: m.billing?.multiplier ?? computedMultiplier,
 							priceCategory: m.modelPickerPriceCategory ?? null,
+							supportedReasoningEfforts: m.capabilities?.supports?.reasoningEffort ? m.supportedReasoningEfforts : [],
+							defaultReasoningEffort: m.defaultReasoningEffort,
+							supportsLongContext: !!m.billing?.tokenPrices?.longContext || m.supportedContextTiers?.includes('long_context') === true,
 						};
 					}),
 			};

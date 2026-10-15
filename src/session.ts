@@ -3,6 +3,8 @@ import { cliNodeOptions, cliSpawnEnv } from './cli-env.js';
 import { readTailEvents, countMessageLines, readAllEvents } from './tail-events.js';
 import type { TailReadResult } from './tail-events.js';
 import type { CopilotSession } from '@github/copilot-sdk';
+import type { AutoRouting, ModelChoice, ModelOptions, ModelSettings } from './model-settings.js';
+import { parseModelOptions } from './model-settings.js';
 import type {
 	SessionMetadata,
 	SessionContext,
@@ -189,7 +191,7 @@ function decodeUnicodeEscapesArr(arr: string[] | undefined): string[] | undefine
 export interface PortalInfo {
 	version: string;
 	login: string;
-	models: Array<{ id: string; name: string }>;
+	models: ModelChoice[];
 	cliConnected?: boolean;
 }
 
@@ -209,7 +211,9 @@ export interface PortalEvent {
 	content?: string;
 	role?: 'user' | 'assistant';
 	outputSnapshot?: boolean;
-	modelSwitchConfirmation?: { model: string; message: string };
+	modelSwitchConfirmation?: { model: string; message: string; options?: ModelOptions };
+	modelSettings?: ModelSettings | null;
+	modelSettingsPending?: boolean;
 	intermediate?: boolean; // true for assistant.message events that were mid-turn (history replay)
 	timestamp?: number; // ms epoch — set on history events if the SDK provides it
 	toolSummary?: ToolSummaryEntry[];
@@ -284,6 +288,8 @@ export class SessionHandle {
 	private reconnectFn: ((id: string, model?: string) => Promise<CopilotSession>) | null = null;
 	/** The model currently in use by the CLI session — passed to resumeSession on reconnect so portal sends use the same model. */
 	currentModel: string | null = null;
+	modelSettings: ModelSettings | null = null;
+	modelSettingsPending = false;
 	/** The custom agent currently selected — re-applied after reconnect since SDK doesn't persist it. */
 	currentAgent: string | null = null;
 	private getModTimeFn: (() => Promise<Date | null>) | null = null;
@@ -1477,16 +1483,51 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	}
 
 	private pendingModelConfirmation: string | null = null;
+	private pendingModelOptions: ModelOptions = {};
+	private modelStateRead = 0;
+	private pendingModelTarget: { model: string; options: ModelOptions } | null = null;
 
-	async setModel(model: string, compact = false): Promise<void> {
+	async refreshModelSettings(): Promise<ModelSettings> {
+		const session = this.session;
+		const request = ++this.modelStateRead;
+		const current = await session.rpc.model.getCurrent();
+		if (session !== this.session || request !== this.modelStateRead) return current;
+		const pending = this.pendingModelTarget;
+		if (pending && current.modelId === pending.model &&
+			(pending.options.reasoningEffort === undefined || (current.reasoningEffort ?? null) === pending.options.reasoningEffort) &&
+			(pending.options.contextTier === undefined || current.contextTier === pending.options.contextTier) &&
+			(pending.options.autoTier === undefined || (current.autoTier ?? null) === pending.options.autoTier)) {
+			this.modelSettingsPending = false;
+			this.pendingModelTarget = null;
+		}
+		this.modelSettings = current;
+		this.currentModel = current.modelId ?? null;
+		this.broadcast({ type: 'model_changed', model: current.modelId, modelSettings: current, modelSettingsPending: this.modelSettingsPending });
+		return current;
+	}
+
+	async getAutoRouting(): Promise<AutoRouting | null> {
+		const { auto } = await this.session.rpc.model.list();
+		return auto ? {
+			defaultTier: auto.defaultTier,
+			tiers: auto.tiers.filter(t => t.type === 'auto').map(t => ({
+				id: t.id, name: t.displayName, enabled: t.status.enabled, reason: t.status.message ?? t.status.reason,
+			})),
+		} : null;
+	}
+
+	async setModel(model: string, compact = false, options: ModelOptions = {}): Promise<void> {
+		options = parseModelOptions(options);
 		if (compact) {
 			if (this.pendingModelConfirmation !== model) throw new Error('Model confirmation expired. Select the model again.');
 			if (this.isTurnActive) throw new Error('Wait for the current turn to finish before compacting and changing models.');
+			options = this.pendingModelOptions;
 		}
 		this.pendingModelConfirmation = null;
 		if (compact) await this.session.rpc.history.compact();
 		const result = await this.session.rpc.model.switchTo({
 			modelId: model,
+			...options,
 			runCompactionPreflight: true,
 			deferIfModelChangeQueued: true,
 		});
@@ -1495,24 +1536,30 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		for (const warning of result.deprecationWarnings ?? []) this.broadcast({ type: 'warning', content: warning });
 		if (result.confirmation) {
 			this.pendingModelConfirmation = model;
+			this.pendingModelOptions = options;
 			const c = result.confirmation;
 			this.broadcast({
 				type: 'info',
 				modelSwitchConfirmation: {
 					model,
+					options,
 					message: `Switching to ${c.targetModelDisplayName} requires compacting this conversation (${c.currentTokens} tokens; target limit ${c.targetLimit}). Compact now and retry the switch?`,
 				},
 			});
 			return;
 		}
 		if (result.deferred) {
+			this.modelSettingsPending = true;
+			this.pendingModelTarget = { model, options };
 			this.broadcast({ type: 'info', content: result.message ?? 'Model change queued until the current work finishes.' });
+			await this.refreshModelSettings();
 			return;
 		}
 		if (result.message) this.broadcast({ type: 'info', content: result.message });
+		this.modelSettingsPending = false;
+		this.pendingModelTarget = null;
 		// Read the applied state, not the requested ID: a switch can be declined.
-		const current = await this.session.rpc.model.getCurrent();
-		if (current.modelId) this.onModelChange({ modelId: current.modelId });
+		await this.refreshModelSettings();
 	}
 
 	/** Set an explicit, user-chosen session name (sticky — the CLI's auto-summary won't overwrite it). */
@@ -1539,11 +1586,13 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	async selectAgent(name: string): Promise<{ name: string; displayName: string; description: string }> {
 		const result = await this.session.rpc.agent.select({ name });
 		this.currentAgent = name;
+		await this.refreshModelSettings();
 		return result.agent;
 	}
 	async deselectAgent(): Promise<void> {
 		await this.session.rpc.agent.deselect();
 		this.currentAgent = null;
+		await this.refreshModelSettings();
 	}
 
 	// MCP management (session-scoped RPCs)
@@ -2291,6 +2340,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	}
 
 	private onSessionIdle(): void {
+		void this.refreshModelSettings().catch(e => this.log(`[Session] Could not refresh model settings: ${e}`));
 		this.shellOutputs.clear();
 		this.isTurnActive = false;
 		if (this.turnProbeTimer) { clearTimeout(this.turnProbeTimer); this.turnProbeTimer = null; }
@@ -2499,14 +2549,28 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	}
 
 	private onModelChange(data: unknown): void {
+		if (this.currentEventAgentId) return;
 		const d = data as { modelId?: string; newModel?: string };
 		const model = d.newModel ?? d.modelId;
 		if (model) {
+			this.modelStateRead++;
 			this.pendingModelConfirmation = null;
 			this.currentModel = model;
+			this.modelSettingsPending = false;
+			this.pendingModelTarget = null;
 			this.log(`[Session] Model changed: ${model}`);
-			this.broadcast({ type: 'model_changed', model });
+			this.modelSettings = null;
+			this.broadcast({ type: 'model_changed', model, modelSettings: null });
+			void this.refreshModelSettings().catch(e => this.log(`[Session] Could not refresh model settings: ${e}`));
 		}
+	}
+
+	private onAutoTierSwitchFailed(data: unknown): void {
+		const d = data as { message?: string; reason?: string };
+		const message = `Auto routing change failed: ${d.message ?? d.reason ?? 'The previous preference remains active.'}`;
+		this.log(`[Session] ${message}`);
+		this.broadcast({ type: 'warning', content: message });
+		void this.refreshModelSettings().catch(e => this.log(`[Session] Could not refresh model settings: ${e}`));
 	}
 
 	private onAssistantUsage(data: unknown): void {
@@ -2644,6 +2708,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		'session.warning':                  (d) => this.onSessionWarning(d),
 		'session.info':                     (d) => this.onSessionInfo(d),
 		'session.model_change':             (d) => this.onModelChange(d),
+		'session.auto_tier_switch_failed':   (d) => this.onAutoTierSwitchFailed(d),
 		'subagent.completed':               (d) => this.onSubagentCompleted(d),
 		'assistant.turn_end':               () => this.onAssistantTurnEnd(),
 		'assistant.usage':                  (d) => this.onAssistantUsage(d),
@@ -2705,15 +2770,18 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	replaceSession(newSession: CopilotSession): void {
 		this.sessionGeneration++;
 		this.session = newSession;
+		this.modelSettings = null;
+		this.pendingModelConfirmation = null;
 		this.attachListeners();
 		this.restoreAgent();
 	}
 
 	/** Re-select the current agent after a reconnect (SDK doesn't persist agent selection). */
 	private restoreAgent(): void {
-		if (this.currentAgent) {
-			this.session.rpc.agent.select({ name: this.currentAgent }).catch(() => {});
-		}
+		this.modelSettingsPending = false;
+		this.pendingModelTarget = null;
+		const restore = this.currentAgent ? this.session.rpc.agent.select({ name: this.currentAgent }) : Promise.resolve();
+		void restore.then(() => this.refreshModelSettings()).catch(e => this.log(`[Session] Could not restore agent/model settings: ${e}`));
 	}
 }
 
@@ -3353,13 +3421,12 @@ export class SessionPool {
 		// observed taking ~14s against the shared :3848 CLI right after a big resume —
 		// a proxy for how long the CLI's RPC channel stays saturated post-resume.
 		const _tModel0 = Date.now();
-		session.rpc.model.getCurrent().then(r => {
+		handle.refreshModelSettings().then(r => {
 			this.log(`[Pool] ${sessionId.slice(0, 8)} model.getCurrent resolved in ${Date.now() - _tModel0}ms (+${Date.now() - _tResume}ms after resume)`);
 			if (r.modelId) {
-				handle.currentModel = r.modelId;
 				this.log(`[Pool] Session ${sessionId.slice(0, 8)} model: ${r.modelId}`);
 			}
-		}).catch(() => {});
+		}).catch(e => this.log(`[Pool] Could not read model settings for ${sessionId}: ${e}`));
 		handle.titleChangedCallback = async (title) => {
 			if (title) {
 				this.log(`[TitleChanged] session=${sessionId.slice(0,8)} summary=${title}`);

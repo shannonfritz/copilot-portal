@@ -7,7 +7,7 @@ A mobile-friendly web portal for GitHub Copilot CLI sessions. Start the server o
 - **Chat with Copilot** — full session management, model switching, tool approvals
 - **Image attachments** — paste, drag & drop, or pick images to include in messages
 - **Context window bar** — visual breakdown of token usage (system, messages, free space)
-- **Rich model picker** — context size, vision/thinking support, and cost multiplier per model
+- **Rich model picker** — effective effort and context on a single-line label; supported effort/context controls inside the picker, plus context size, vision/thinking support, and cost multiplier per model
 - **Agent picker** — select custom agents from `~/.copilot/agents/` or `.github/agents/`
 - **Guides & Prompts** — markdown instructions and canned prompts, import from Gists
 - **Working directory** — browse and change per-session CWD with folder picker
@@ -75,6 +75,14 @@ Or use the repo's `docker-compose.yml`. Auth, sessions, and agent-installed tool
 persist in the `copilot-home` volume across image updates. See
 **[docs/DOCKER.md](docs/DOCKER.md)** for the full guide — volumes, authentication,
 the TrueNAS Custom App walkthrough, sharing `/work` over SMB, and updates.
+
+## Model settings
+
+The model picker's closed label shows the selected model, effective reasoning effort, and context tier on one line. Open it to change the model or its supported settings without adding controls to the main toolbar. Missing runtime values are shown as unknown (or the advertised model default), not inferred from the last requested change.
+
+Effort levels and long-context availability come from the runtime catalog. Long context can have different pricing; reducing context may require explicit compaction confirmation. Queued changes are marked inside the picker while the closed label retains the effective settings. Draft-session selections are applied before the first prompt.
+
+Auto keeps effort managed by the runtime. Routing preferences are offered only when the session advertises them; otherwise the picker explains that none are advertised. Pending/activating Auto preferences are shown separately from the effective preference and may need a subsequent user turn to take effect.
 
 ## Console Keys
 
@@ -193,7 +201,7 @@ npm run build        # build server + web UI
 npm run package      # create release zip
 ```
 
-Run `node tools/test-sdk-compat.mjs` for offline regressions covering shell output, model-switch outcomes/confirmation, and runtime-first interrupted-session recovery. These tests do not launch the CLI or modify real session transcripts.
+Run `node tools/test-sdk-compat.mjs` for offline regressions covering shell output, model settings/picker controls, model-switch outcomes/confirmation, and runtime-first interrupted-session recovery. These tests do not launch the CLI or modify real session transcripts.
 
 ### Versioning
 

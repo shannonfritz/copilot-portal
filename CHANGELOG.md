@@ -30,6 +30,9 @@ All notable changes to Copilot Portal are documented here.
 - **Windows paths stay literal** *(rc.3)* — ask-user/replayed text no longer decodes `\t`, `\n`, or `\f` inside Windows path-looking strings as tabs/newlines/form-feeds, so paths like `C:\tools\new\file.txt` remain intact.
 
 ### 🔗 SDK
+- **Effort and context controls** — the existing model picker now exposes supported reasoning levels and context tiers, with effective settings on its single-line closed label and confirmation before context-reducing compaction.
+- **Auto-aware settings** — keeps Auto effort runtime-managed, shows only advertised routing preferences, and distinguishes pending/activating preferences from effective state.
+- **Session settings continuity** — refreshes effective settings on connect, model/agent changes, and turn completion; applies draft settings before the first prompt and ignores stale asynchronous reads.
 - **Stable compatibility baseline** — local validation now targets CLI 1.0.97 / SDK 1.0.21; ask-user callback types are derived from the public session configuration and quota calls use the current RPC signature.
 - **Live shell output** — handles append-only `tool.shell_output`, deduplicates chunks and retains a bounded 64K-character tail per active tool, with legacy snapshot support.
 - **Accurate tool counts** — completing a streamed tool no longer turns its output row into an extra unnamed tool in the conversation summary.

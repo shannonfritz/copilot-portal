@@ -1,4 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, memo } from 'react';
+import { modelSettingsLabel } from '../../src/model-settings';
+import type { AutoRouting, ModelChoice, ModelOptions, ModelSettings } from '../../src/model-settings';
 import { QRCodeSVG } from 'qrcode.react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -313,7 +315,7 @@ interface PortalInfo {
 	defaultCwd?: string;
 	lanUrl?: string;
 	cliConnected?: boolean;
-	models: Array<{ id: string; name: string; contextWindow?: number; vision?: boolean; reasoning?: boolean; premium?: boolean; multiplier?: number; priceCategory?: string }>;
+	models: ModelChoice[];
 }
 
 interface SessionContext {
@@ -818,6 +820,9 @@ function SessionDrawer({
 	info,
 	context,
 	activeModel,
+	modelSettings,
+	modelSettingsPending,
+	draftModelOptions,
 	onChangeModel,
 	onFetchModels,
 	onFetchQuota,
@@ -844,8 +849,11 @@ function SessionDrawer({
 	info: PortalInfo | null;
 	context: SessionContext | null;
 	activeModel: string | null;
-	onChangeModel: (id: string) => void;
-	onFetchModels?: () => Promise<Array<{ id: string; name: string; contextWindow?: number; vision?: boolean; reasoning?: boolean; premium?: boolean; multiplier?: number; priceCategory?: string }>>;
+	modelSettings: ModelSettings | null;
+	modelSettingsPending: boolean;
+	draftModelOptions: ModelOptions;
+	onChangeModel: (id: string, options?: ModelOptions) => void;
+	onFetchModels?: () => Promise<ModelChoice[]>;
 	onFetchQuota?: () => Promise<{ quotaSnapshots: Record<string, { entitlementRequests: number; usedRequests: number; remainingPercentage: number; resetDate?: string }> }>;
 	activeSessionId?: string | null;
 	sessionSummary?: string | null;
@@ -866,7 +874,9 @@ function SessionDrawer({
 	skills: Array<{ name: string; description: string; source: string; enabled: boolean; userInvocable: boolean }>;
 }) {
 	const [showModelPicker, setShowModelPicker] = useState(false);
-	const [liveModels, setLiveModels] = useState<Array<{ id: string; name: string; contextWindow?: number; vision?: boolean; reasoning?: boolean; premium?: boolean; multiplier?: number; priceCategory?: string }> | null>(null);
+	const [liveModels, setLiveModels] = useState<ModelChoice[] | null>(null);
+	const [autoRouting, setAutoRouting] = useState<AutoRouting | null>(null);
+	const [modelSettingsError, setModelSettingsError] = useState<string | null>(null);
 	const [quota, setQuota] = useState<{ unlimited: boolean; used: number; total: number; remaining: number; resetDate?: string } | null>(null);
 	const [editingCwd, setEditingCwd] = useState(false);
 	const [cwdSaving, setCwdSaving] = useState(false);
@@ -887,7 +897,6 @@ function SessionDrawer({
 	const [agents, setAgents] = useState<Array<{ name: string; displayName: string; description: string; source?: string }>>([]);
 	const [currentAgent, setCurrentAgent] = useState<{ name: string; displayName: string; description: string } | null>(null);
 	const [agentsAtBottom, setAgentsAtBottom] = useState(false);
-	const [modelsAtBottom, setModelsAtBottom] = useState(false);
 	const [mcpListAtBottom, setMcpListAtBottom] = useState(true);
 	const [mcpFeaturedAtBottom, setMcpFeaturedAtBottom] = useState(true);
 	const [showMcpList, setShowMcpList] = useState(false);
@@ -917,8 +926,33 @@ function SessionDrawer({
 		});
 	};
 	const models = liveModels ?? info?.models ?? [];
-	const currentModelId = activeModel ?? models[0]?.id ?? null;
+	const currentModelId = activeModel ?? (draft ? models[0]?.id ?? null : null);
 	const currentModelName = models.find(m => m.id === currentModelId)?.name ?? currentModelId ?? '…';
+	const currentModel = models.find(m => m.id === currentModelId);
+	const selectedSettings: ModelSettings | null = draft ? {
+		modelId: currentModelId ?? undefined,
+		reasoningEffort: draftModelOptions.reasoningEffort ?? undefined,
+		contextTier: draftModelOptions.contextTier ?? 'default',
+		autoTier: draftModelOptions.autoTier ?? undefined,
+	} : modelSettings;
+	const settingsLabel = modelSettingsLabel(selectedSettings, currentModel);
+	const isAuto = currentModelId === 'auto';
+	const effortOptions = currentModel?.supportedReasoningEfforts ?? [];
+
+	useEffect(() => {
+		setAutoRouting(null);
+		setModelSettingsError(null);
+		if (!showModelPicker || !activeSessionId || draft) return;
+		let cancelled = false;
+		apiFetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/model-settings`)
+			.then(async r => {
+				const data = await r.json() as { autoRouting?: AutoRouting | null; error?: string };
+				if (!r.ok) throw new Error(data.error ?? 'Could not read model settings');
+				if (!cancelled) setAutoRouting(data.autoRouting ?? null);
+			})
+			.catch(e => { if (!cancelled) setModelSettingsError(String(e)); });
+		return () => { cancelled = true; };
+	}, [showModelPicker, activeSessionId, draft]);
 	const cwd = context?.cwd ?? null;
 	const branch = context?.branch ?? null;
 	const shortCwd = cwd ? cwd.split(/[\\/]/).pop() || cwd : null;
@@ -1607,18 +1641,19 @@ function SessionDrawer({
 						<button
 							type="button"
 							className="flex w-full items-center justify-between px-3 py-2 text-sm"
+							title={`${currentModelName} · ${settingsLabel}`}
 							style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderTop: (contextUsage && contextUsage.tokenLimit > 0 && !draft) ? 'none' : undefined, borderRadius: (contextUsage && contextUsage.tokenLimit > 0 && !draft) ? (showModelPicker ? '0' : '0 0 0.5rem 0.5rem') : (showModelPicker ? '0.5rem 0.5rem 0 0' : '0.5rem') }}
 							onClick={() => {
 								const opening = !showModelPicker;
 								setShowModelPicker(opening);
-								if (opening && onFetchModels) onFetchModels().then(setLiveModels).catch(() => {});
+								if (opening && onFetchModels) onFetchModels().then(setLiveModels).catch(e => setModelSettingsError(`Could not load model capabilities: ${String(e)}`));
 							}}
 						>
-							<div className="flex items-center gap-2">
+							<div className="flex min-w-0 items-center gap-2">
 								<svg className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
 									<circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12" />
 								</svg>
-								<span>{currentModelName}</span>
+								<span className="truncate">{currentModelName} <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>· {settingsLabel}</span></span>
 							</div>
 							<span style={{ color: 'var(--text-muted)' }}>{showModelPicker ? '\u25b4' : '\u25be'}</span>
 						</button>
@@ -1627,10 +1662,6 @@ function SessionDrawer({
 							<div
 								className="chat-scroll max-h-56 overflow-y-auto py-1"
 								style={{ background: 'var(--surface)' }}
-								onScroll={e => {
-									const el = e.currentTarget;
-									setModelsAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 4);
-								}}
 							>
 								{models.map(m => (
 									<button
@@ -1638,7 +1669,10 @@ function SessionDrawer({
 										type="button"
 										className="flex w-full items-center gap-2 px-3 py-2 text-sm"
 										style={{ background: m.id === currentModelId ? 'var(--primary-tint)' : 'transparent' }}
-										onClick={() => { onChangeModel(m.id); setShowModelPicker(false); }}
+										onClick={() => onChangeModel(m.id, {
+											reasoningEffort: selectedSettings?.reasoningEffort && m.supportedReasoningEfforts?.includes(selectedSettings.reasoningEffort) ? selectedSettings.reasoningEffort : null,
+											contextTier: m.supportsLongContext && selectedSettings?.contextTier === 'long_context' ? 'long_context' : 'default',
+										})}
 									>
 										<span className="w-4 text-xs shrink-0" style={{ color: 'var(--primary)' }}>
 											{m.id === currentModelId ? '\u2713' : ''}
@@ -1658,9 +1692,48 @@ function SessionDrawer({
 									</button>
 								))}
 							</div>
-							{!modelsAtBottom && (
-								<div className="pointer-events-none absolute bottom-0 left-0 right-0" style={{ height: 24, background: 'linear-gradient(transparent 0%, var(--surface) 100%)' }} />
-							)}
+							<div className="border-t px-3 py-2 space-y-2 text-xs" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
+								<div style={{ color: 'var(--text-muted)' }}>{draft ? 'Settings for the new session' : 'Effective settings'} · {currentModelName}</div>
+								{modelSettingsError && <div role="alert" style={{ color: 'var(--warning)' }}>{modelSettingsError}</div>}
+								{!isAuto && effortOptions.length > 0 && (
+									<label className="flex items-center justify-between gap-2">Effort
+										<select aria-label="Reasoning effort" disabled={!draft && (!modelSettings || modelSettingsPending)} value={draft ? draftModelOptions.reasoningEffort ?? '' : modelSettings?.reasoningEffort ?? ''}
+											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
+											onChange={e => onChangeModel(currentModelId!, { reasoningEffort: e.target.value || null })}>
+											<option value="">Model default{currentModel?.defaultReasoningEffort ? ` (${currentModel.defaultReasoningEffort})` : ''}</option>
+											{!draft && modelSettings?.reasoningEffort && !effortOptions.includes(modelSettings.reasoningEffort) && <option value={modelSettings.reasoningEffort}>{modelSettings.reasoningEffort} (current)</option>}
+											{effortOptions.map(effort => <option key={effort} value={effort}>{effort}</option>)}
+										</select>
+									</label>
+								)}
+								{isAuto && <div style={{ color: 'var(--text-muted)' }}>Effort is managed by Auto.</div>}
+								{isAuto && !autoRouting && !modelSettingsError && <div style={{ color: 'var(--text-muted)' }}>{draft ? 'Routing preferences are available after creating the session, if advertised by the runtime.' : 'No routing preferences advertised by this runtime.'}</div>}
+								{isAuto && autoRouting && (
+									<label className="flex items-center justify-between gap-2">Routing
+										<select aria-label="Auto routing preference" disabled={!modelSettings} value={modelSettings?.autoTier ?? ''}
+											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
+											onChange={e => onChangeModel('auto', { autoTier: e.target.value || null })}>
+											<option value="">Provider default</option>
+											{modelSettings?.autoTier && !autoRouting.tiers.some(t => t.id === modelSettings.autoTier) && <option value={modelSettings.autoTier}>{modelSettings.autoTier} (current)</option>}
+											{autoRouting.tiers.map(t => <option key={t.id} value={t.id} disabled={!t.enabled} title={t.reason}>{t.name}{!t.enabled ? ' (unavailable)' : ''}</option>)}
+										</select>
+									</label>
+								)}
+								{selectedSettings?.pendingAutoTier !== undefined && <div style={{ color: 'var(--warning)' }}>Routing pending next turn: {selectedSettings.pendingAutoTier ?? 'Provider default'}</div>}
+								{selectedSettings?.activatingAutoTier !== undefined && <div style={{ color: 'var(--warning)' }}>Activating routing: {selectedSettings.activatingAutoTier ?? 'Provider default'}</div>}
+								{(currentModel?.supportsLongContext || selectedSettings?.contextTier === 'long_context') && (
+									<label className="flex items-center justify-between gap-2">Context
+										<select aria-label="Context tier" disabled={!draft && (!modelSettings || modelSettingsPending)} value={selectedSettings?.contextTier ?? ''}
+											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
+											onChange={e => onChangeModel(currentModelId!, { contextTier: e.target.value as 'default' | 'long_context' })}>
+											{!selectedSettings?.contextTier && <option value="" disabled>Unknown</option>}
+											<option value="default">Standard</option>
+											<option value="long_context" disabled={!currentModel?.supportsLongContext}>Long (tier pricing applies)</option>
+										</select>
+									</label>
+								)}
+								{modelSettingsPending && <div style={{ color: 'var(--warning)' }}>Change queued until current work finishes. The label still shows effective settings.</div>}
+							</div>
 							</div>
 						)}
 					</div>
@@ -2002,6 +2075,9 @@ export default function App() {
 	const [portalInfo, setPortalInfo] = useState<PortalInfo | null>(null);
 	const [sessionContext, setSessionContext] = useState<SessionContext | null>(null);
 	const [activeModel, setActiveModel] = useState<string | null>(null);
+	const [modelSettings, setModelSettings] = useState<ModelSettings | null>(null);
+	const [modelSettingsPending, setModelSettingsPending] = useState(false);
+	const [draftModelOptions, setDraftModelOptions] = useState<ModelOptions>({});
 	const [activeAgent, setActiveAgent] = useState<string | null>(null);
 	const [sessionUsage, setSessionUsage] = useState<{ inputTokens: number; outputTokens: number; cacheReadTokens: number; reasoningTokens: number; requests: number } | null>(null);
 	const [sessionQuota, setSessionQuota] = useState<{ unlimited: boolean; used: number; total: number; remaining: number; resetDate?: string } | null>(null);
@@ -2314,6 +2390,9 @@ export default function App() {
 		setCliInputInfo(null);
 		setActiveSessionSummary(null);
 		setActiveModel(null);
+		setModelSettings(null);
+		setModelSettingsPending(false);
+		setDraftModelOptions({});
 		setRules([]);
 		setApproveAll(false);
 		const params = new URLSearchParams(window.location.search);
@@ -2448,6 +2527,10 @@ export default function App() {
 					inputRequest?: InputRequest;
 					session?: SessionInfo;
 					model?: string;
+					modelSettings?: ModelSettings | null;
+					modelSettingsPending?: boolean;
+					modelSwitchConfirmation?: { model: string; message: string };
+					outputSnapshot?: boolean;
 					toolCallId?: string;
 					mcpServerName?: string;
 					displayLabel?: string;
@@ -2665,11 +2748,12 @@ export default function App() {
 					setSessionContext(ctx);
 					setActiveSessionSummary((event as { summary?: string | null }).summary ?? null);
 					setActiveModel((event as { model?: string | null }).model ?? null);
+					setModelSettings(event.modelSettings ?? null);
+					setModelSettingsPending(event.modelSettingsPending === true);
 					// Restore model selected during draft creation (before page reload)
 					const pendingModel = sessionStorage.getItem('portal_pending_model');
 					if (pendingModel) {
 						sessionStorage.removeItem('portal_pending_model');
-						setActiveModel(pendingModel);
 						// Tell server to switch to this model
 						setTimeout(() => {
 							wsRef.current?.send(JSON.stringify({ type: 'set_model', content: pendingModel }));
@@ -2733,6 +2817,8 @@ export default function App() {
 
 				if (event.type === 'model_changed') {
 					setActiveModel(event.model ?? null);
+					setModelSettings(event.modelSettings ?? null);
+					setModelSettingsPending(event.modelSettingsPending === true);
 					return;
 				}
 
@@ -3603,6 +3689,9 @@ export default function App() {
 		setCliInputInfo(null);
 		setActiveModel(null);
 		setSessionContext(null);
+		setModelSettings(null);
+		setModelSettingsPending(false);
+		setDraftModelOptions({});
 		setActiveSessionSummary(null);
 		setSessionUsage(null);
 		setSessionQuota(null);
@@ -3642,6 +3731,9 @@ export default function App() {
 		setCliInputInfo(null);
 		setActiveModel(null);
 		setSessionContext(null);
+		setModelSettings(null);
+		setModelSettingsPending(false);
+		setDraftModelOptions({});
 		setActiveSessionSummary(null);
 		setSessionUsage(null);
 		setSessionQuota(null);
@@ -3661,10 +3753,12 @@ export default function App() {
 	const createDraftSession = useCallback(async (firstPrompt?: string) => {
 		if (!draftSession) return;
 		try {
-			const body: Record<string, string> = {};
+			const body: { workingDirectory?: string; model?: string; modelOptions?: ModelOptions } = {};
 			if (draftSession.cwd.trim()) body.workingDirectory = draftSession.cwd.trim();
+			if (activeModel) { body.model = activeModel; body.modelOptions = draftModelOptions; }
 			const res = await apiFetch('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-			const { sessionId } = await res.json() as { sessionId: string };
+			const { sessionId, error } = await res.json() as { sessionId: string; error?: string };
+			if (!res.ok || !sessionId) throw new Error(error ?? 'Could not create session');
 			setDraftSession(null);
 			draftRef.current = false;
 			noSessionRef.current = false;
@@ -3678,19 +3772,25 @@ export default function App() {
 			if (draftSession.cwd.trim()) {
 				sessionStorage.setItem('portal_pending_cwd', draftSession.cwd.trim());
 			}
-			// Store selected model so it survives the page reload
-			if (activeModel) {
-				sessionStorage.setItem('portal_pending_model', activeModel);
-			}
+			sessionStorage.removeItem('portal_pending_model');
 			window.location.search = params.toString();
-		} catch {
-			setError('Could not create session');
+		} catch (e) {
+			setError(`Could not create session: ${String(e)}`);
 		}
-	}, [draftSession, activeModel]);
+	}, [draftSession, activeModel, draftModelOptions]);
 
-	const changeModel = useCallback((modelId: string) => {
-		if (draftSession) { setActiveModel(modelId); return; }
-		wsRef.current?.send(JSON.stringify({ type: 'set_model', content: modelId }));
+	const changeModel = useCallback((modelId: string, options?: ModelOptions) => {
+		if (draftSession) {
+			setActiveModel(modelId);
+			setDraftModelOptions(prev => options ? { ...prev, ...options } : {});
+			return;
+		}
+		const socket = wsRef.current;
+		if (socket?.readyState !== WebSocket.OPEN) {
+			setNotification({ type: 'warning', message: 'Not connected. Reconnect before changing model settings.' });
+			return;
+		}
+		socket.send(JSON.stringify({ type: 'set_model', content: modelId, modelOptions: options }));
 	}, [draftSession]);
 
 	const applyUpdates = useCallback(async () => {
@@ -5791,6 +5891,9 @@ export default function App() {
 						info={portalInfo}
 						context={sessionContext}
 						activeModel={activeModel}
+						modelSettings={modelSettings}
+						modelSettingsPending={modelSettingsPending}
+						draftModelOptions={draftModelOptions}
 						onChangeModel={changeModel}
 						onFetchModels={() => apiFetch('/api/models').then(r => r.json())}
 						onFetchQuota={() => apiFetch('/api/quota').then(r => r.json())}

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { build, transform } from 'esbuild';
+import ts from 'typescript';
 
 // Exercise the actual TypeScript handlers without a CLI process or real transcript.
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -21,9 +22,87 @@ new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(
 	createRequire(new URL('../package.json', import.meta.url)), module, module.exports,
 );
 const { SessionHandle, SessionPool } = module.exports;
+const settingsModule = { exports: {} };
+const settingsCode = await transform(await readFile(new URL('../src/model-settings.ts', import.meta.url), 'utf8'), { loader: 'ts', format: 'cjs' });
+new Function('module', 'exports', settingsCode.code)(settingsModule, settingsModule.exports);
+const { modelSettingsLabel, parseModelOptions } = settingsModule.exports;
+
+assert.equal(modelSettingsLabel({ modelId: 'sonnet', reasoningEffort: 'high', contextTier: 'long_context' }), 'High · Long context');
+assert.equal(modelSettingsLabel({ modelId: 'auto', contextTier: 'default' }), 'Auto effort · Standard context');
+assert.equal(modelSettingsLabel(null), 'Settings loading');
+assert.equal(modelSettingsLabel({ modelId: 'sonnet', contextTier: 'default' }, { defaultReasoningEffort: 'medium' }), 'Medium (default) · Standard context');
+assert.equal(modelSettingsLabel({ modelId: 'sonnet' }, { supportedReasoningEfforts: ['high'] }), 'Effort unknown · Context unknown');
+assert.deepEqual(parseModelOptions({ reasoningEffort: null, contextTier: 'default' }), { reasoningEffort: null, contextTier: 'default' });
+for (const value of [null, [], { reasoningEffort: 7 }, { contextTier: 'huge' }, { autoTier: false }, { modelId: 'injected' }]) {
+	assert.throws(() => parseModelOptions(value));
+}
 
 {
 	const source = await readFile(new URL('../webui/src/App.tsx', import.meta.url), 'utf8');
+	const ast = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+	let panel;
+	let pickerButton;
+	function findPanel(node) {
+		if (ts.isJsxElement(node) && node.openingElement.attributes.properties.some(p =>
+			ts.isJsxAttribute(p) && p.name.getText(ast) === 'className' && p.initializer &&
+			ts.isStringLiteral(p.initializer) && p.initializer.text === 'border-t px-3 py-2 space-y-2 text-xs')) panel = node;
+		if (ts.isJsxElement(node) && node.openingElement.tagName.getText(ast) === 'button' &&
+			node.openingElement.attributes.properties.some(p => ts.isJsxAttribute(p) && p.name.getText(ast) === 'title' &&
+				p.initializer?.getText(ast).includes('settingsLabel'))) pickerButton = node;
+		ts.forEachChild(node, findPanel);
+	}
+	findPanel(ast);
+	assert.ok(panel, 'Model settings panel must be present');
+	assert.ok(pickerButton, 'Collapsed model picker must show settings');
+	const buttonCode = await transform(`return (${pickerButton.getText(ast)});`, { loader: 'tsx', jsx: 'transform' });
+	const renderButton = new Function('React', 'currentModelName', 'settingsLabel', `
+		const contextUsage = null, draft = false, showModelPicker = false;
+		${buttonCode.code}
+	`);
+	const requireButton = createRequire(new URL('../webui/package.json', import.meta.url));
+	const buttonMarkup = requireButton('react-dom/server').renderToStaticMarkup(renderButton(
+		requireButton('react'), 'Claude Sonnet', modelSettingsLabel({ reasoningEffort: 'high', contextTier: 'long_context' }),
+	));
+	assert.match(buttonMarkup, /title="Claude Sonnet · High · Long context"/);
+	assert.match(buttonMarkup, /class="truncate"/);
+	assert.doesNotMatch(buttonMarkup, /<br/);
+	const panelCode = await transform(`return (${panel.getText(ast)});`, { loader: 'tsx', jsx: 'transform' });
+	const uiRequire = createRequire(new URL('../webui/package.json', import.meta.url));
+	const renderPanel = new Function('React', 'props', `
+		const {draft,currentModelName,modelSettingsError,isAuto,effortOptions,modelSettings,modelSettingsPending,draftModelOptions,currentModel,currentModelId,selectedSettings,onChangeModel,autoRouting}=props;
+		${panelCode.code}
+	`);
+	const changes = [];
+	const props = {
+		draft: false, currentModelName: 'Sonnet', modelSettingsError: null, isAuto: false,
+		effortOptions: ['low', 'high'], modelSettings: { modelId: 'sonnet', reasoningEffort: 'high', contextTier: 'default' },
+		modelSettingsPending: false, draftModelOptions: {}, currentModel: { supportsLongContext: true },
+		currentModelId: 'sonnet', onChangeModel: (...args) => changes.push(args), autoRouting: null,
+	};
+	props.selectedSettings = props.modelSettings;
+	function selects(element) {
+		if (!element || typeof element !== 'object') return [];
+		if (Array.isArray(element)) return element.flatMap(selects);
+		return [...(element.type === 'select' ? [element] : []), ...selects(element.props?.children)];
+	}
+	const controls = selects(renderPanel(uiRequire('react'), props));
+	assert.equal(controls[0].props.value, 'high');
+	controls[0].props.onChange({ target: { value: 'low' } });
+	controls[1].props.onChange({ target: { value: 'long_context' } });
+	assert.deepEqual(changes, [['sonnet', { reasoningEffort: 'low' }], ['sonnet', { contextTier: 'long_context' }]]);
+	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, modelSettingsPending: true }))[0].props.disabled, true);
+	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, isAuto: true, currentModel: {} })).length, 0);
+	const autoControls = selects(renderPanel(uiRequire('react'), {
+		...props, isAuto: true, currentModel: {}, currentModelId: 'auto',
+		autoRouting: { defaultTier: 'balance', tiers: [
+			{ id: 'balance', name: 'Balanced', enabled: true },
+			{ id: 'fast', name: 'Unavailable tier', enabled: false },
+		] },
+	}));
+	const unavailable = autoControls[0].props.children.flat().find(child => child?.props?.value === 'fast');
+	assert.equal(unavailable.props.disabled, true);
+	autoControls[0].props.onChange({ target: { value: 'balance' } });
+	assert.deepEqual(changes.at(-1), ['auto', { autoTier: 'balance' }]);
 	const output = source.match(/if \(tc.type === 'tool_output'\) return \(([\s\S]*?)\n\t\);/);
 	assert.ok(output, 'Streamed tool output renderer must be present');
 	const render = await transform(`return (${output[1]});`, { loader: 'tsx', jsx: 'transform' });
@@ -61,7 +140,11 @@ function handle(result = {}) {
 	const h = Object.create(SessionHandle.prototype);
 	Object.assign(h, {
 		currentModel: 'old',
+		modelSettings: null,
+		modelSettingsPending: false,
+		modelStateRead: 0,
 		pendingModelConfirmation: null,
+		pendingModelOptions: {},
 		log() {},
 		broadcast(event) { events.push(event); },
 		agentTag() { return {}; },
@@ -115,10 +198,63 @@ function handle(result = {}) {
 	const { h, events } = handle({ deferred: true, modelId: 'old' });
 	await h.setModel('new');
 	assert.equal(h.currentModel, 'old');
-	assert.equal(events.some(e => e.type === 'model_changed'), false);
+	assert.equal(events.at(-1).model, 'old');
+	assert.equal(events.at(-1).modelSettingsPending, true);
 	assert.match(events[0].content, /queued/);
 	h.onModelChange({ newModel: 'new' });
 	assert.equal(h.currentModel, 'new');
+	assert.equal(h.modelSettingsPending, false);
+}
+{
+	const { h } = handle({ deferred: true, modelId: 'new' });
+	await h.setModel('new');
+	assert.equal(h.currentModel, 'new');
+	assert.equal(h.modelSettingsPending, false, 'A queued switch that already applied must not stay pending');
+}
+{
+	const { h, calls, events } = handle({ confirmation: { targetModelDisplayName: 'New', currentTokens: 200, targetLimit: 100 } });
+	await h.setModel('new', false, { reasoningEffort: 'high', contextTier: 'default' });
+	assert.equal(events[0].modelSwitchConfirmation.options.reasoningEffort, 'high');
+	await h.setModel('new', true, { reasoningEffort: 'low', contextTier: 'long_context' });
+	assert.equal(calls[1], 'compact');
+	assert.equal(calls[2].reasoningEffort, 'high');
+	assert.equal(calls[2].contextTier, 'default');
+}
+{
+	const { h, events } = handle();
+	h.session.rpc.model.getCurrent = async () => ({ modelId: 'auto', contextTier: 'default', autoTier: 'balance', pendingAutoTier: 'intelligence' });
+	await h.setModel('auto', false, { autoTier: 'intelligence' });
+	assert.equal(h.modelSettings.autoTier, 'balance');
+	assert.equal(h.modelSettings.pendingAutoTier, 'intelligence');
+	assert.equal(events.at(-1).model, 'auto');
+	h.session.rpc.model.list = async () => ({ auto: { defaultTier: 'balance', tiers: [
+		{ id: 'balance', displayName: 'Balanced', type: 'auto', status: { enabled: true } },
+		{ id: 'unavailable', displayName: 'Unavailable', type: 'auto', status: { enabled: false, message: 'Not entitled' } },
+		{ id: 'other', displayName: 'Other', type: 'other', status: { enabled: true } },
+	] } });
+	assert.deepEqual(await h.getAutoRouting(), { defaultTier: 'balance', tiers: [
+		{ id: 'balance', name: 'Balanced', enabled: true, reason: undefined },
+		{ id: 'unavailable', name: 'Unavailable', enabled: false, reason: 'Not entitled' },
+	] });
+	h.session.rpc.model.getCurrent = async () => ({ modelId: 'auto', autoTier: 'balance', contextTier: 'default' });
+	h.onAutoTierSwitchFailed({ reason: 'request_failed', requestedAutoTier: 'intelligence' });
+	await Promise.resolve();
+	assert.equal(events.some(e => e.type === 'warning' && e.content.includes('request_failed')), true);
+	assert.equal(h.modelSettings.autoTier, 'balance');
+	assert.equal(h.modelSettings.pendingAutoTier, undefined);
+}
+{
+	const { h, events } = handle();
+	let releaseOld;
+	h.session.rpc.model.getCurrent = () => new Promise(resolve => { releaseOld = resolve; });
+	const old = h.refreshModelSettings();
+	h.session.rpc.model.getCurrent = async () => ({ modelId: 'new', reasoningEffort: 'high', contextTier: 'long_context' });
+	await h.refreshModelSettings();
+	releaseOld({ modelId: 'old' });
+	await old;
+	assert.equal(h.currentModel, 'new');
+	assert.equal(events.length, 1);
+	assert.equal(events[0].modelSettings.reasoningEffort, 'high');
 }
 {
 	const { h, calls, events } = handle({ confirmation: { targetModelDisplayName: 'New', currentTokens: 200, targetLimit: 100 } });
@@ -196,4 +332,4 @@ for (const shared of [true, false]) {
 }
 assert.equal((await resumeCase(true, new Error('tool_use missing tool_result'))).length, 1);
 assert.equal((await resumeCase(false, new Error('tool_use missing tool_result')))[1], 'repair');
-console.log('PASS: shell streaming, model switch outcomes/confirmation, and runtime-first transcript recovery');
+console.log('PASS: shell streaming, model settings/picker controls, switch outcomes/confirmation, and runtime-first transcript recovery');
