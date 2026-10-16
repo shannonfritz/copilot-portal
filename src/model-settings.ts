@@ -26,11 +26,57 @@ export interface ModelChoice {
 	supportedReasoningEfforts?: string[];
 	defaultReasoningEffort?: string;
 	supportsLongContext?: boolean;
+	contextWindows?: Partial<Record<'default' | 'long_context', number>>;
 }
 
 export interface AutoRouting {
-	defaultTier: string;
+	defaultTier?: string;
+	documentedFallback?: boolean;
 	tiers: Array<{ id: string; name: string; enabled: boolean; reason?: string }>;
+}
+
+interface ContextCatalogEntry {
+	capabilities?: { limits?: { max_output_tokens?: number } };
+	billing?: { tokenPrices?: {
+		maxPromptTokens?: number;
+		contextMax?: number;
+		longContext?: { maxPromptTokens?: number; contextMax?: number };
+	} };
+}
+
+export function modelContextWindows(model: ContextCatalogEntry): ModelChoice['contextWindows'] {
+	const prices = model.billing?.tokenPrices;
+	const output = model.capabilities?.limits?.max_output_tokens;
+	const windows: NonNullable<ModelChoice['contextWindows']> = {};
+	if (output === undefined || !Number.isFinite(output) || output < 0) return windows;
+	for (const tier of ['default', 'long_context'] as const) {
+		const price = tier === 'default' ? prices : prices?.longContext;
+		const prompt = price?.maxPromptTokens ?? price?.contextMax;
+		if (prompt !== undefined && Number.isFinite(prompt) && prompt > 0) windows[tier] = prompt + output;
+	}
+	return windows;
+}
+
+export function formatContextWindow(tokens: number): string {
+	return tokens >= 1_000_000
+		? `${(tokens / 1_000_000).toLocaleString('en-US', { maximumFractionDigits: 1 })}M`
+		: `${(tokens / 1000).toLocaleString('en-US', { maximumFractionDigits: 3 })}K`;
+}
+
+export function reasoningEffortLabel(settings: ModelSettings | null, model?: ModelChoice): string {
+	if (!settings) return 'Loading';
+	const effort = settings.reasoningEffort ?? model?.defaultReasoningEffort;
+	return effort ? `${effort[0].toUpperCase()}${effort.slice(1)}${settings.reasoningEffort ? '' : ' (default)'}` : 'Default';
+}
+
+export function contextWindowLabel(settings: ModelSettings | null, model?: ModelChoice): string {
+	if (!settings) return 'Loading';
+	const tier = settings.contextTier ?? 'default';
+	const total = model?.contextWindows?.[tier];
+	if (total) return formatContextWindow(total);
+	const input = settings.contextTokenLimit;
+	if (input && Number.isFinite(input) && input > 0) return `${formatContextWindow(input)} input`;
+	return tier === 'long_context' ? 'Long' : 'Default';
 }
 
 export function parseModelOptions(value: unknown): ModelOptions {
@@ -54,18 +100,4 @@ export function parseModelOptions(value: unknown): ModelOptions {
 		result.autoTier = input.autoTier;
 	}
 	return result;
-}
-
-export function modelSettingsLabel(settings: ModelSettings | null, model?: ModelChoice): string {
-	if (!settings) return 'Settings loading';
-	const effortLevel = settings.reasoningEffort ?? (settings.modelId === 'auto' ? undefined : model?.defaultReasoningEffort);
-	const effort = effortLevel
-		? `${effortLevel[0].toUpperCase()}${effortLevel.slice(1)}${settings.reasoningEffort ? '' : ' (default)'}`
-		: settings.modelId === 'auto' ? 'Auto effort'
-		: model && model.supportedReasoningEfforts?.length === 0 ? 'No effort control' : 'Server effort';
-	const limit = settings.contextTokenLimit;
-	const context = limit && Number.isFinite(limit) && limit > 0
-		? `${(limit / 1000).toLocaleString('en-US', { maximumFractionDigits: 3 })}K context`
-		: 'Context pending';
-	return `${effort} · ${context}`;
 }

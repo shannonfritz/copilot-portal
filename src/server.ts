@@ -18,6 +18,7 @@ import { cliNodeOptions, cliSpawnEnv } from './cli-env.js';
 import type { PortalEvent, PortalInfo } from './session.js';
 import type { TunnelStatus } from './tunnel.js';
 import type { ModelOptions } from './model-settings.js';
+import { modelContextWindows } from './model-settings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -1090,6 +1091,7 @@ export class PortalServer {
 							id: m.id,
 							name: m.name,
 							contextWindow: m.capabilities?.limits?.max_context_window_tokens ?? 0,
+							contextWindows: modelContextWindows(m),
 							vision: !!m.capabilities?.supports?.vision,
 							reasoning: !!m.capabilities?.supports?.adaptive_thinking,
 							premium: !!m.billing?.is_premium || m.modelPickerPriceCategory === 'high',
@@ -2727,6 +2729,7 @@ export class PortalServer {
 							id: m.id,
 							name: m.name,
 							contextWindow: m.capabilities?.limits?.max_context_window_tokens ?? 0,
+							contextWindows: modelContextWindows(m),
 							vision: !!m.capabilities?.supports?.vision,
 							reasoning: !!m.capabilities?.supports?.adaptive_thinking,
 							premium: !!m.billing?.is_premium || m.modelPickerPriceCategory === 'high',

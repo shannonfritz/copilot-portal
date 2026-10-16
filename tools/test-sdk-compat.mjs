@@ -25,18 +25,29 @@ const { SessionHandle, SessionPool } = module.exports;
 const settingsModule = { exports: {} };
 const settingsCode = await transform(await readFile(new URL('../src/model-settings.ts', import.meta.url), 'utf8'), { loader: 'ts', format: 'cjs' });
 new Function('module', 'exports', settingsCode.code)(settingsModule, settingsModule.exports);
-const { modelSettingsLabel, parseModelOptions } = settingsModule.exports;
+const { parseModelOptions, modelContextWindows, formatContextWindow, reasoningEffortLabel, contextWindowLabel } = settingsModule.exports;
 
-assert.equal(modelSettingsLabel({ modelId: 'sonnet', reasoningEffort: 'high', contextTier: 'long_context', contextTokenLimit: 936000 }), 'High · 936K context');
-assert.equal(modelSettingsLabel({ modelId: 'auto', contextTier: 'default', contextTokenLimit: 128000 }), 'Auto effort · 128K context');
-assert.equal(modelSettingsLabel(null), 'Settings loading');
-assert.equal(modelSettingsLabel({ modelId: 'sonnet', contextTokenLimit: 200000 }, { defaultReasoningEffort: 'medium' }), 'Medium (default) · 200K context');
-assert.equal(modelSettingsLabel({ modelId: 'sonnet' }, { supportedReasoningEfforts: ['high'] }), 'Server effort · Context pending');
-assert.equal(modelSettingsLabel({ modelId: 'gpt-6-astra', contextTokenLimit: 272000 }), 'Server effort · 272K context');
-assert.equal(modelSettingsLabel({ modelId: 'auto' }), 'Auto effort · Context pending');
-assert.equal(modelSettingsLabel({ reasoningEffort: 'high', contextTokenLimit: 1048576 }), 'High · 1,048.576K context');
-assert.equal(modelSettingsLabel({ contextTokenLimit: 0 }, { supportedReasoningEfforts: [] }), 'No effort control · Context pending');
-assert.equal(modelSettingsLabel({ contextTokenLimit: NaN }), 'Server effort · Context pending');
+assert.equal(reasoningEffortLabel({ reasoningEffort: 'high' }), 'High');
+assert.equal(reasoningEffortLabel(null), 'Loading');
+assert.equal(reasoningEffortLabel({}), 'Default');
+assert.equal(reasoningEffortLabel({ reasoningEffort: 'none' }), 'None');
+assert.equal(reasoningEffortLabel({ reasoningEffort: 'low' }, { defaultReasoningEffort: 'high' }), 'Low');
+assert.equal(contextWindowLabel(null), 'Loading');
+assert.equal(contextWindowLabel({ contextTokenLimit: 0 }), 'Default');
+assert.equal(contextWindowLabel({ contextTokenLimit: NaN }), 'Default');
+assert.equal(contextWindowLabel({ contextTier: 'long_context' }), 'Long');
+const contextModel = {
+	capabilities: { limits: { max_output_tokens: 128000 } },
+	billing: { tokenPrices: { maxPromptTokens: 200000, longContext: { maxPromptTokens: 1000000 } } },
+};
+assert.deepEqual(modelContextWindows(contextModel), { default: 328000, long_context: 1128000 });
+assert.deepEqual(modelContextWindows({ billing: contextModel.billing }), {}, 'Do not guess an unreported output allowance');
+assert.deepEqual(modelContextWindows({ capabilities: contextModel.capabilities, billing: { tokenPrices: { contextMax: 200000, longContext: { contextMax: 1000000 } } } }), { default: 328000, long_context: 1128000 });
+assert.deepEqual(modelContextWindows({ capabilities: contextModel.capabilities, billing: { tokenPrices: { maxPromptTokens: NaN, longContext: { maxPromptTokens: -1 } } } }), {});
+assert.equal(formatContextWindow(1128000), '1.1M');
+assert.equal(contextWindowLabel({ contextTier: 'long_context', contextTokenLimit: 936000 }, { contextWindows: modelContextWindows(contextModel) }), '1.1M');
+assert.equal(contextWindowLabel({ contextTokenLimit: 272000 }), '272K input');
+assert.equal(reasoningEffortLabel({}, { defaultReasoningEffort: 'medium' }), 'Medium (default)');
 assert.deepEqual(parseModelOptions({ reasoningEffort: null, contextTier: 'default' }), { reasoningEffort: null, contextTier: 'default' });
 for (const value of [null, [], { reasoningEffort: 7 }, { contextTier: 'huge' }, { autoTier: false }, { modelId: 'injected' }]) {
 	assert.throws(() => parseModelOptions(value));
@@ -45,86 +56,176 @@ for (const value of [null, [], { reasoningEffort: 7 }, { contextTier: 'huge' }, 
 {
 	const source = await readFile(new URL('../webui/src/App.tsx', import.meta.url), 'utf8');
 	const ast = ts.createSourceFile('App.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-	let panel;
-	let pickerButton;
+	const consoleFunction = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'formatConsoleOutput');
+	assert.ok(consoleFunction);
+	const consoleCode = await transform(`${consoleFunction.getText(ast)}\nreturn formatConsoleOutput;`, { loader: 'ts' });
+	const formatConsoleOutput = new Function(consoleCode.code)();
+	assert.equal(formatConsoleOutput('\x1b[36mvite v6.4.1 \x1b[32mbuilding for production...\x1b[36m\x1b[39m\n\x1b[32m✓\x1b[39m 288 modules transformed.'), 'vite v6.4.1 building for production...\n✓ 288 modules transformed.');
+	assert.equal(formatConsoleOutput('\x1b[32m\r\n  \nfirst line\nlast line\x1b[0m'), 'first line\nlast line');
+	assert.equal(formatConsoleOutput('\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\'), 'link');
+	assert.equal(formatConsoleOutput('\x1b]0;window title\x07text\x1b[2K\x1b[?25h'), 'text');
+	for (const partial of ['\x1b', '\x1b[', '\x1b[3', '\x1b[38;2;', '\x1b]0;title']) {
+		assert.equal(formatConsoleOutput(`output${partial}`), 'output', 'Partial streaming escapes must stay hidden');
+	}
+	assert.equal(formatConsoleOutput('  indented\n\tmore\n[36m ordinary text'), '  indented\n\tmore\n[36m ordinary text');
+	const timestampFunction = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'formatMessageTimestamp');
+	assert.ok(timestampFunction);
+	const timestampCode = await transform(`${timestampFunction.getText(ast)}\nreturn formatMessageTimestamp;`, { loader: 'ts' });
+	const formatTimestamp = new Function(timestampCode.code)();
+	for (const date of [new Date(2026, 9, 15, 17, 52), new Date(2026, 0, 2, 0, 5), new Date(2025, 11, 31, 23, 59)]) {
+		const prefix = `${date.getFullYear()}-${date.toLocaleDateString('en-US', { month: 'short' })}-${String(date.getDate()).padStart(2, '0')}`;
+		assert.equal(formatTimestamp(date.getTime()), `${prefix} ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+	}
+	assert.match(source, /<span>\{formatMessageTimestamp\(timestamp\)\}\{model && ` · \$\{model\}`\}<\/span>/);
+	assert.match(source, /\{formatMessageTimestamp\(msg.timestamp\)\}/);
+	assert.match(source, /model: event.model/g);
+	assert.match(source, /<AssistantMessageBlock[^>]+model=\{msg.model\}/);
+	const footer = source.match(/<span>\{formatMessageTimestamp\(timestamp\)\}[\s\S]*?<\/span>/)[0];
+	const footerCode = await transform(`return (${footer});`, { loader: 'tsx', jsx: 'transform' });
+	const requireFooter = createRequire(new URL('../webui/package.json', import.meta.url));
+	const renderFooter = new Function('React', 'formatMessageTimestamp', 'timestamp', 'model', footerCode.code);
+	const footerMarkup = model => requireFooter('react-dom/server').renderToStaticMarkup(renderFooter(requireFooter('react'), formatTimestamp, new Date(2026, 9, 15, 17, 55).getTime(), model));
+	assert.match(footerMarkup('gpt-6-astra'), /2026-Oct-15 .* · gpt-6-astra/);
+	assert.doesNotMatch(footerMarkup(undefined), / · |undefined|Auto/);
+	let row;
+	let menu;
 	function findPanel(node) {
 		if (ts.isJsxElement(node) && node.openingElement.attributes.properties.some(p =>
-			ts.isJsxAttribute(p) && p.name.getText(ast) === 'className' && p.initializer &&
-			ts.isStringLiteral(p.initializer) && p.initializer.text === 'border-t px-3 py-2 space-y-2 text-xs')) panel = node;
-		if (ts.isJsxElement(node) && node.openingElement.tagName.getText(ast) === 'button' &&
-			node.openingElement.attributes.properties.some(p => ts.isJsxAttribute(p) && p.name.getText(ast) === 'title' &&
-				p.initializer?.getText(ast).includes('settingsLabel'))) pickerButton = node;
+			ts.isJsxAttribute(p) && p.name.getText(ast) === 'data-model-controls')) row = node;
+		if (ts.isJsxElement(node) && node.openingElement.attributes.properties.some(p =>
+			ts.isJsxAttribute(p) && p.name.getText(ast) === 'data-model-menu')) menu = node;
 		ts.forEachChild(node, findPanel);
 	}
 	findPanel(ast);
-	assert.ok(panel, 'Model settings panel must be present');
-	assert.ok(pickerButton, 'Collapsed model picker must show settings');
-	const buttonCode = await transform(`return (${pickerButton.getText(ast)});`, { loader: 'tsx', jsx: 'transform' });
-	const renderButton = new Function('React', 'currentModelName', 'settingsLabel', `
-		const contextUsage = null, draft = false, showModelPicker = false;
-		${buttonCode.code}
-	`);
-	const requireButton = createRequire(new URL('../webui/package.json', import.meta.url));
-	const buttonMarkup = requireButton('react-dom/server').renderToStaticMarkup(renderButton(
-		requireButton('react'), 'Claude Sonnet', modelSettingsLabel({ reasoningEffort: 'high', contextTier: 'long_context', contextTokenLimit: 936000 }),
-	));
-	assert.match(buttonMarkup, /title="Claude Sonnet · High · 936K context"/);
-	assert.match(buttonMarkup, /class="truncate"/);
-	assert.doesNotMatch(buttonMarkup, /<br/);
-	const panelCode = await transform(`return (${panel.getText(ast)});`, { loader: 'tsx', jsx: 'transform' });
+	assert.ok(row, 'Independent model settings row must be present');
+	assert.ok(menu, 'Shared popup must be present');
+	const derivedStart = source.indexOf('\tconst models = liveModels');
+	const derivedEnd = source.indexOf('\n\tuseEffect(', derivedStart);
+	const pickerCode = await transform(`${source.slice(derivedStart, derivedEnd)}
+		return (<>{${row.getText(ast)}}{showModelPicker && (${menu.getText(ast)})}</>);`, { loader: 'tsx', jsx: 'transform' });
 	const uiRequire = createRequire(new URL('../webui/package.json', import.meta.url));
-	const renderPanel = new Function('React', 'props', `
-		const {draft,currentModelName,modelSettingsError,isAuto,effortOptions,modelSettings,modelSettingsPending,draftModelOptions,currentModel,currentModelId,selectedSettings,onChangeModel,autoRouting}=props;
-		${panelCode.code}
+	const renderPicker = new Function('React', 'props', `
+		const {draft,modelSettings,modelSettingsPending,draftModelOptions,onChangeModel,autoRouting,
+			liveModels,info,activeModel,contextUsage,showModelPicker,setShowModelPicker,onFetchModels,
+			setLiveModels,setModelSettingsError,contextWindowLabel,formatContextWindow,reasoningEffortLabel}=props;
+		${pickerCode.code}
 	`);
 	const changes = [];
+	const menus = [];
 	const props = {
-		draft: false, currentModelName: 'Sonnet', modelSettingsError: null, isAuto: false,
-		effortOptions: ['low', 'high'], modelSettings: { modelId: 'sonnet', reasoningEffort: 'high', contextTier: 'default' },
-		modelSettingsPending: false, draftModelOptions: {}, currentModel: { supportsLongContext: true },
-		currentModelId: 'sonnet', onChangeModel: (...args) => changes.push(args), autoRouting: null,
+		draft: false, modelSettings: { modelId: 'sonnet', reasoningEffort: 'high', contextTier: 'default' },
+		modelSettingsPending: false, draftModelOptions: {}, activeModel: 'sonnet', info: null,
+		liveModels: [
+			{ id: 'sonnet', name: 'Claude Sonnet with a very long model name', supportedReasoningEfforts: ['none', 'low', 'high'], supportsLongContext: true, contextWindows: modelContextWindows(contextModel) },
+			{ id: 'auto', name: 'Auto' },
+		],
+		contextUsage: null, showModelPicker: null, onFetchModels: null,
+		setShowModelPicker: value => menus.push(typeof value === 'function' ? value(props.showModelPicker) : value),
+		onChangeModel: (...args) => changes.push(args), autoRouting: null,
+		contextWindowLabel, formatContextWindow, reasoningEffortLabel,
 	};
-	props.selectedSettings = props.modelSettings;
-	function selects(element) {
+	function buttons(element) {
 		if (!element || typeof element !== 'object') return [];
-		if (Array.isArray(element)) return element.flatMap(selects);
-		return [...(element.type === 'select' ? [element] : []), ...selects(element.props?.children)];
+		if (Array.isArray(element)) return element.flatMap(buttons);
+		return [...(element.type === 'button' ? [element] : []), ...buttons(element.props?.children)];
 	}
-	const controls = selects(renderPanel(uiRequire('react'), props));
-	assert.equal(controls[0].props.value, 'high');
-	controls[0].props.onChange({ target: { value: 'low' } });
-	controls[1].props.onChange({ target: { value: 'long_context' } });
-	assert.deepEqual(changes, [['sonnet', { reasoningEffort: 'low' }], ['sonnet', { contextTier: 'long_context' }]]);
-	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, modelSettingsPending: true }))[0].props.disabled, true);
-	const defaultSettings = { modelId: 'sonnet' };
-	const defaultControls = selects(renderPanel(uiRequire('react'), { ...props, modelSettings: defaultSettings, selectedSettings: defaultSettings }));
-	assert.equal(defaultControls[0].props.value, '');
-	assert.equal(defaultControls[1].props.value, '');
-	assert.equal(defaultControls[1].props.children.flat().find(child => child?.props?.value === '').props.children, 'Runtime default');
-	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, modelSettings: null, selectedSettings: null }))[1].props.disabled, true);
-	assert.equal(selects(renderPanel(uiRequire('react'), { ...props, isAuto: true, currentModel: {} })).length, 0);
-	const autoControls = selects(renderPanel(uiRequire('react'), {
-		...props, isAuto: true, currentModel: {}, currentModelId: 'auto',
+	const renderSettings = overrides => renderPicker(uiRequire('react'), { ...props, ...overrides });
+	const markup = overrides => uiRequire('react-dom/server').renderToStaticMarkup(renderSettings(overrides));
+	const rowButtons = buttons(renderSettings());
+	assert.equal(rowButtons.length, 3);
+	assert.ok(rowButtons[0].props.children.some(child => child?.type === 'svg' && child.props.className === 'size-4 shrink-0'), 'Model icon must remain visible beside the model name');
+	assert.deepEqual(rowButtons.map(b => b.props['aria-label']), [
+		'Model: Claude Sonnet with a very long model name', 'Reasoning effort: High', 'Context window: 328K',
+	]);
+	rowButtons[1].props.onClick();
+	assert.equal(menus.at(-1), 'effort');
+	assert.ok(rowButtons.every(b => b.props.style.minHeight >= 44), 'Touch targets should be at least 44px tall');
+	assert.match(markup(), /class="truncate"/);
+	assert.match(markup(), /data-model-controls="true" class="flex min-w-0 items-center text-sm"/);
+	assert.match(rowButtons[0].props.className, /gap-2 px-3/, 'Model icon and text must align with the other tray pickers');
+	for (const picker of ['model', 'effort', 'context']) {
+		const expanded = markup({ showModelPicker: picker });
+		assert.match(expanded, /border-radius:0\.5rem 0\.5rem 0 0/);
+		assert.match(expanded, /data-model-menu="true"[^>]+border-top:none;border-radius:0 0 0\.5rem 0\.5rem/);
+		assert.match(markup({ showModelPicker: picker, contextUsage: { tokenLimit: 200000 } }), /data-model-controls="true"[^>]+border-radius:0(?:;|")/);
+	}
+	assert.doesNotMatch(markup(), /<br/);
+	const effortButtons = buttons(renderSettings({ showModelPicker: 'effort' })).slice(3);
+	effortButtons[0].props.onClick();
+	assert.deepEqual(changes.at(-1), ['sonnet', { reasoningEffort: null }]);
+	assert.equal(menus.at(-1), null, 'Applying a setting closes its menu');
+	effortButtons[1].props.onClick();
+	assert.deepEqual(changes.at(-1), ['sonnet', { reasoningEffort: 'none' }]);
+	effortButtons[2].props.onClick();
+	assert.deepEqual(changes.at(-1), ['sonnet', { reasoningEffort: 'low' }]);
+	const contextButtons = buttons(renderSettings({ showModelPicker: 'context' })).slice(3);
+	assert.match(markup({ showModelPicker: 'context' }), /328K/);
+	assert.match(markup({ showModelPicker: 'context' }), /1.1M/);
+	contextButtons[1].props.onClick();
+	assert.deepEqual(changes.at(-1), ['sonnet', { contextTier: 'long_context' }]);
+	for (const state of [{ modelSettingsPending: true }, { modelSettings: null }]) {
+		assert.ok(buttons(renderSettings({ showModelPicker: 'context', ...state })).slice(3).every(b => b.props.disabled));
+	}
+	assert.match(markup({ modelSettings: { modelId: 'sonnet' } }), /Reasoning effort: Default/);
+	const draftButtons = buttons(renderSettings({ draft: true, showModelPicker: 'effort', modelSettings: null }));
+	assert.equal(draftButtons[3].props.disabled, false);
+	const modelButtons = buttons(renderSettings({ showModelPicker: 'model' })).slice(3);
+	modelButtons[1].props.onClick();
+	assert.deepEqual(changes.at(-1), ['auto', { reasoningEffort: null, contextTier: 'default', autoTier: null }]);
+	const autoProps = {
+		activeModel: 'auto', modelSettings: { modelId: 'auto', autoTier: 'balance' },
 		autoRouting: { defaultTier: 'balance', tiers: [
-			{ id: 'balance', name: 'Balanced', enabled: true },
-			{ id: 'fast', name: 'Unavailable tier', enabled: false },
+			{ id: 'balance', name: 'Balance', enabled: true },
+			{ id: 'intelligence', name: 'Intelligence', enabled: true },
+			{ id: 'fast', name: 'Efficiency', enabled: false, reason: 'Not entitled' },
 		] },
-	}));
-	const unavailable = autoControls[0].props.children.flat().find(child => child?.props?.value === 'fast');
-	assert.equal(unavailable.props.disabled, true);
-	autoControls[0].props.onChange({ target: { value: 'balance' } });
-	assert.deepEqual(changes.at(-1), ['auto', { autoTier: 'balance' }]);
+	};
+	const autoRow = buttons(renderSettings(autoProps));
+	assert.equal(autoRow.length, 2);
+	assert.equal(autoRow[1].props['aria-label'], 'Optimized for: Balance');
+	assert.doesNotMatch(markup(autoProps), /Reasoning effort:|Context window:/);
+	const autoButtons = buttons(renderSettings({ ...autoProps, showModelPicker: 'auto' })).slice(2);
+	assert.equal(autoButtons.at(-1).props.disabled, true);
+	assert.equal(autoButtons.at(-1).props.title, 'Not entitled');
+	autoButtons[2].props.onClick();
+	assert.deepEqual(changes.at(-1), ['auto', { autoTier: 'intelligence' }]);
+	autoButtons[0].props.onClick();
+	assert.deepEqual(changes.at(-1), ['auto', { autoTier: null }]);
+	const leaveAuto = buttons(renderSettings({ ...autoProps, showModelPicker: 'model' })).slice(2);
+	leaveAuto[0].props.onClick();
+	assert.deepEqual(changes.at(-1), ['sonnet', { reasoningEffort: null, contextTier: 'default' }], 'Specific models must not receive autoTier, even null');
+	assert.match(markup({ ...autoProps, modelSettings: { modelId: 'auto' }, autoRouting: null }), /Optimized for: Copilot default/);
+	assert.match(markup({ ...autoProps, autoRouting: null, showModelPicker: 'auto' }), /does not expose optimization choices/);
+	assert.doesNotMatch(markup({ ...autoProps, autoRouting: null, showModelPicker: 'auto' }), /Efficiency|Intelligence/);
+	assert.match(markup({ ...autoProps, autoRouting: null, showModelPicker: 'auto', draft: true }), /after creating the session/);
+	const fallbackRouting = { documentedFallback: true, tiers: [
+		{ id: 'efficiency', name: 'Efficiency', enabled: true },
+		{ id: 'balance', name: 'Balance', enabled: true },
+		{ id: 'intelligence', name: 'Intelligence', enabled: true },
+	] };
+	const fallbackProps = { ...autoProps, modelSettings: { modelId: 'auto' }, autoRouting: fallbackRouting, showModelPicker: 'auto' };
+	const fallbackMarkup = markup(fallbackProps);
+	assert.match(fallbackMarkup, /Optimized for: Copilot default/);
+	assert.match(fallbackMarkup, /Documented Copilot tiers/);
+	assert.doesNotMatch(fallbackMarkup, /Default \(Balance\)|undefined/);
+	const fallbackButtons = buttons(renderSettings(fallbackProps)).slice(2);
+	assert.equal(fallbackButtons.length, 4);
+	for (const [index, tier] of fallbackRouting.tiers.entries()) {
+		assert.equal(fallbackButtons[index + 1].props.disabled, false);
+		fallbackButtons[index + 1].props.onClick();
+		assert.deepEqual(changes.at(-1), ['auto', { autoTier: tier.id }]);
+	}
 	const output = source.match(/if \(tc.type === 'tool_output'\) return \(([\s\S]*?)\n\t\);/);
 	assert.ok(output, 'Streamed tool output renderer must be present');
 	const render = await transform(`return (${output[1]});`, { loader: 'tsx', jsx: 'transform' });
 	const requireUI = createRequire(new URL('../webui/package.json', import.meta.url));
 	const { renderToStaticMarkup } = requireUI('react-dom/server');
-	const element = new Function('React', 'tc', 'outputRef', 'followOutputRef', render.code)(
-		requireUI('react'), { content: '\r\n  \nfirst line\nlast line' }, null, { current: true },
+	const element = new Function('React', 'tc', 'outputRef', 'followOutputRef', 'formatConsoleOutput', render.code)(
+		requireUI('react'), { content: '\x1b[32m\r\n  \nfirst line\nlast line\x1b[0m' }, null, { current: true }, formatConsoleOutput,
 	);
-	const markup = renderToStaticMarkup(element);
-	assert.match(markup, /max-height:calc\(6lh \+ 1rem \+ 2px\)/);
-	assert.match(markup, /<pre style="margin:0;font:inherit;line-height:inherit;white-space:pre-wrap;word-break:break-all">first line\nlast line<\/pre>/);
+	const outputMarkup = renderToStaticMarkup(element);
+	assert.match(outputMarkup, /max-height:calc\(6lh \+ 1rem \+ 2px\)/);
+	assert.match(outputMarkup, /<pre style="margin:0;font:inherit;line-height:inherit;white-space:pre-wrap;word-break:break-all">first line\nlast line<\/pre>/);
 	assert.match(source, /if \(tc.type === 'tool_output' && el && followOutputRef.current\) el.scrollTop = el.scrollHeight;/);
 	const completion = source.match(/else if \(event.type === 'tool_complete'\) \{\s*(setToolEvents\([^\n]+);/);
 	const summary = source.slice(source.indexOf('function buildToolSummary('), source.indexOf('\ninterface ToolEvent {'));
@@ -179,6 +280,31 @@ function handle(result = {}) {
 	return { h, events, calls };
 }
 
+{
+	const { h, events } = handle();
+	h.tokensSinceCompaction = 0;
+	h.onAssistantMessage({ content: 'A response', model: 'gpt-6-astra' });
+	assert.equal(events.find(e => e.type === 'message_end').model, 'gpt-6-astra');
+	events.length = 0;
+	h.onAssistantMessage({ content: 'Older response' });
+	assert.equal(events.find(e => e.type === 'message_end').model, undefined);
+	const history = SessionHandle.buildHistoryEvents([
+		{ type: 'user.message', data: { content: 'First' } },
+		{ type: 'assistant.message', data: { content: 'One', model: 'gpt-6-astra' } },
+		{ type: 'assistant.message', data: { content: 'Two', model: 'claude-opus-5.5' } },
+		{ type: 'user.message', data: { content: 'Next' } },
+		{ type: 'assistant.message', data: { content: 'Legacy, no model' } },
+	], undefined, false);
+	assert.deepEqual(history.filter(e => e.type === 'idle').map(e => e.model), ['gpt-6-astra', 'claude-opus-5.5', undefined]);
+}
+
+{
+	const { h, calls } = handle({ modelId: 'sonnet' });
+	await h.setModel('sonnet', false, { autoTier: null });
+	assert.equal(Object.hasOwn(calls[0], 'autoTier'), false, 'Legacy clients clearing Auto must not send autoTier to a specific model');
+	await h.setModel('auto', false, { autoTier: null });
+	assert.equal(calls[1].autoTier, null, 'Auto still accepts clearing its routing preference');
+}
 {
 	const { h, events } = handle();
 	h.onToolShellOutput({ toolCallId: 'a', sequence: 0, stream: 'stdout', text: 'first\n' });
@@ -242,15 +368,29 @@ function handle(result = {}) {
 	assert.equal(h.modelSettings.autoTier, 'balance');
 	assert.equal(h.modelSettings.pendingAutoTier, 'intelligence');
 	assert.equal(events.at(-1).model, 'auto');
-	h.session.rpc.model.list = async () => ({ auto: { defaultTier: 'balance', tiers: [
+	h.session.rpc.model.list = async params => {
+		assert.deepEqual(params, { skipCache: true });
+		return { auto: { defaultTier: 'balance', tiers: [
 		{ id: 'balance', displayName: 'Balanced', type: 'auto', status: { enabled: true } },
 		{ id: 'unavailable', displayName: 'Unavailable', type: 'auto', status: { enabled: false, message: 'Not entitled' } },
 		{ id: 'other', displayName: 'Other', type: 'other', status: { enabled: true } },
-	] } });
+	] } };
+	};
 	assert.deepEqual(await h.getAutoRouting(), { defaultTier: 'balance', tiers: [
 		{ id: 'balance', name: 'Balanced', enabled: true, reason: undefined },
 		{ id: 'unavailable', name: 'Unavailable', enabled: false, reason: 'Not entitled' },
 	] });
+	for (const providers of [undefined, [], [{ kind: 'copilot' }]]) {
+		h.session.rpc.model.list = async () => ({ providers });
+		const routing = await h.getAutoRouting();
+		assert.equal(routing.documentedFallback, true);
+		assert.equal(routing.defaultTier, undefined, 'Fallback must not guess the effective default');
+		assert.deepEqual(routing.tiers.map(t => t.id), ['efficiency', 'balance', 'intelligence']);
+	}
+	h.session.rpc.model.list = async () => ({ providers: [{ kind: 'loki' }] });
+	assert.equal(await h.getAutoRouting(), null, 'Do not apply Copilot fallback to another provider');
+	h.session.rpc.model.list = async () => ({ auto: { defaultTier: 'balance', tiers: [] } });
+	assert.deepEqual(await h.getAutoRouting(), { defaultTier: 'balance', tiers: [] }, 'Explicitly empty discovery must stay empty');
 	h.session.rpc.model.getCurrent = async () => ({ modelId: 'auto', autoTier: 'balance', contextTier: 'default' });
 	h.onAutoTierSwitchFailed({ reason: 'request_failed', requestedAutoTier: 'intelligence' });
 	await Promise.resolve();

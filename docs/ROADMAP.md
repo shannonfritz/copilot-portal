@@ -79,6 +79,18 @@ Check GitHub releases for new portal versions (deferred until published).
 
 ## Rendering Improvements (lower priority)
 
+### Image Storage and History
+Investigate file-backed image storage instead of repeating base64 image data in
+Portal history. Base64 adds roughly 33% to the binary size, and replaying inline
+images increases transcript size, memory use, and transfer costs.
+
+- Verify whether SDK/CLI file attachments remain references or are embedded again
+  in the CLI's persisted transcript; distinguish Portal improvements from CLI storage
+- Consider lightweight history references, thumbnails, and on-demand full-image loading
+- Preserve existing sessions, reconnects, cross-device access, and image portability
+- Revisit image answers to `ask_user`: SDK 1.0.22 accepts text-only answers, so any
+  file-reference workaround needs explicit design rather than pretending to be native image input
+
 ### Per-Message Tool Summaries (future enhancement)
 Currently all tools from a turn are summarized on the final message. A better
 approach would attach tools to the message that dispatched them:

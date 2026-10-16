@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, memo } from 'react';
-import { modelSettingsLabel } from '../../src/model-settings';
+import { contextWindowLabel, formatContextWindow, reasoningEffortLabel } from '../../src/model-settings';
 import type { AutoRouting, ModelChoice, ModelOptions, ModelSettings } from '../../src/model-settings';
 import { QRCodeSVG } from 'qrcode.react';
 import Markdown from 'react-markdown';
@@ -239,6 +239,7 @@ interface Message {
 	content: string;
 	reasoning?: string;
 	timestamp: number;
+	model?: string;
 	intermediate?: boolean;
 	queued?: boolean; // user message sent while agent was mid-turn
 	toolSummary?: ToolSummaryItem[];
@@ -507,13 +508,29 @@ function formatBytes(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-const AssistantMessageBlock = memo(function AssistantMessageBlock({ content, timestamp, bytes }: { content: string; timestamp: number; bytes?: number }) {
+function formatConsoleOutput(content: string): string {
+	return content
+		.replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)/g, '')
+		.replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*(?:[@-~]|$)/g, '')
+		.replace(/\x1b(?:[()][0-2A-Z0-9]|[ -/]*[@-Z\\-_])|\x1b$/g, '')
+		.replace(/^(?:[ \t]*\r?\n)+/, '');
+}
+
+function formatMessageTimestamp(timestamp: number): string {
+	const date = new Date(timestamp);
+	const month = date.toLocaleDateString('en-US', { month: 'short' });
+	const day = String(date.getDate()).padStart(2, '0');
+	const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	return `${date.getFullYear()}-${month}-${day} ${time}`;
+}
+
+const AssistantMessageBlock = memo(function AssistantMessageBlock({ content, timestamp, bytes, model }: { content: string; timestamp: number; bytes?: number; model?: string }) {
 	const htmlRef = useRef<HTMLDivElement>(null);
 	return (
 		<>
 			<div ref={htmlRef}><AssistantMarkdown content={content} /></div>
 			<div className="mt-1 flex items-center justify-between gap-2 text-xs opacity-50">
-				<span>{new Date(timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+				<span>{formatMessageTimestamp(timestamp)}{model && ` · ${model}`}</span>
 				{/* Message size indicator — hidden for now, revisit later */}
 				{/* {bytes != null && bytes > 0 && (
 					<span className="font-mono tabular-nums">
@@ -584,7 +601,7 @@ const ToolEventBox = memo(function ToolEventBox({ tc }: { tc: ToolEvent }) {
 			className="chat-scroll mb-1 shrink-0 rounded-lg border px-3 py-2 text-xs font-mono"
 			style={{ borderColor: 'var(--border)', background: 'var(--muted-tint)', color: 'var(--text-muted)', maxHeight: 'calc(6lh + 1rem + 2px)', lineHeight: '1.5', overflowY: 'auto', boxSizing: 'border-box' }}
 		>
-			<pre style={{ margin: 0, font: 'inherit', lineHeight: 'inherit', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{tc.content?.replace(/^(?:[ \t]*\r?\n)+/, '')}</pre>
+			<pre style={{ margin: 0, font: 'inherit', lineHeight: 'inherit', whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{formatConsoleOutput(tc.content ?? '')}</pre>
 		</div>
 	);
 	if (tc.type === 'intent') return (
@@ -873,7 +890,7 @@ function SessionDrawer({
 	setMcpConfirm: React.Dispatch<React.SetStateAction<{ message: string; onConfirm: () => void } | null>>;
 	skills: Array<{ name: string; description: string; source: string; enabled: boolean; userInvocable: boolean }>;
 }) {
-	const [showModelPicker, setShowModelPicker] = useState(false);
+	const [showModelPicker, setShowModelPicker] = useState<'model' | 'effort' | 'context' | 'auto' | null>(null);
 	const [liveModels, setLiveModels] = useState<ModelChoice[] | null>(null);
 	const [autoRouting, setAutoRouting] = useState<AutoRouting | null>(null);
 	const [modelSettingsError, setModelSettingsError] = useState<string | null>(null);
@@ -935,15 +952,32 @@ function SessionDrawer({
 		contextTier: draftModelOptions.contextTier ?? 'default',
 		autoTier: draftModelOptions.autoTier ?? undefined,
 	} : modelSettings;
-	const settingsLabel = modelSettingsLabel(selectedSettings, currentModel);
 	const isAuto = currentModelId === 'auto';
 	const effortOptions = currentModel?.supportedReasoningEfforts ?? [];
+	const settingsDisabled = !currentModelId || (!draft && (!modelSettings || modelSettingsPending));
+	const effortLabel = reasoningEffortLabel(selectedSettings, currentModel);
+	const contextLabel = contextWindowLabel(selectedSettings, currentModel);
+	const effectiveAutoTier = selectedSettings?.autoTier ?? autoRouting?.defaultTier;
+	const optimizationLabel = autoRouting?.tiers.find(t => t.id === effectiveAutoTier)?.name ?? effectiveAutoTier ?? 'Copilot default';
+	const toggleModelPicker = (picker: NonNullable<typeof showModelPicker>) => {
+		setShowModelPicker(prev => prev === picker ? null : picker);
+		if (showModelPicker !== picker && onFetchModels) onFetchModels().then(setLiveModels).catch(e => setModelSettingsError(`Could not load model capabilities: ${String(e)}`));
+	};
+	const applyModelSetting = (model: string, options: ModelOptions) => {
+		onChangeModel(model, options);
+		setShowModelPicker(null);
+	};
 
 	useEffect(() => {
 		setAutoRouting(null);
 		setModelSettingsError(null);
-		if (!showModelPicker || !activeSessionId || draft) return;
+		setShowModelPicker(null);
+	}, [activeSessionId, draft]);
+
+	useEffect(() => {
+		if (!open || !activeSessionId || draft || !isAuto) return;
 		let cancelled = false;
+		setModelSettingsError(null);
 		apiFetch(`/api/sessions/${encodeURIComponent(activeSessionId)}/model-settings`)
 			.then(async r => {
 				const data = await r.json() as { autoRouting?: AutoRouting | null; error?: string };
@@ -952,7 +986,10 @@ function SessionDrawer({
 			})
 			.catch(e => { if (!cancelled) setModelSettingsError(String(e)); });
 		return () => { cancelled = true; };
-	}, [showModelPicker, activeSessionId, draft]);
+	}, [open, activeSessionId, draft, isAuto, showModelPicker === 'auto']);
+	useEffect(() => {
+		setShowModelPicker(null);
+	}, [currentModelId, open]);
 	const cwd = context?.cwd ?? null;
 	const branch = context?.branch ?? null;
 	const shortCwd = cwd ? cwd.split(/[\\/]/).pop() || cwd : null;
@@ -999,7 +1036,7 @@ function SessionDrawer({
 				setShowAgentPicker(false);
 			}
 			if (showModelPicker && modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
-				setShowModelPicker(false);
+				setShowModelPicker(null);
 			}
 			if (showMcpList && mcpPickerRef.current && !mcpPickerRef.current.contains(e.target as Node)) {
 				setShowMcpList(false); setShowMcpAdd(false);
@@ -1008,8 +1045,15 @@ function SessionDrawer({
 				setShowSkillsList(false);
 			}
 		};
+		const keyHandler = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') setShowModelPicker(null);
+		};
 		document.addEventListener('mousedown', handler);
-		return () => document.removeEventListener('mousedown', handler);
+		document.addEventListener('keydown', keyHandler);
+		return () => {
+			document.removeEventListener('mousedown', handler);
+			document.removeEventListener('keydown', keyHandler);
+		};
 	}, [showAgentPicker, showModelPicker, showMcpList, showSkillsList]);
 
 	return (
@@ -1623,7 +1667,7 @@ function SessionDrawer({
 							return (
 								<div className="px-3 py-1.5 text-xs" style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderBottom: 'none', borderRadius: '0.5rem 0.5rem 0 0', color: 'var(--text-muted)' }}>
 									<div className="flex items-center justify-between mb-1">
-										<span>Context: {pct}%</span>
+										<span>Input context: {pct}%</span>
 										<span className="font-mono">{(currentTokens / 1000).toFixed(0)}k / {(tokenLimit / 1000).toFixed(0)}k</span>
 									</div>
 									<div className="flex rounded-full overflow-hidden" style={{ height: 6, background: 'var(--border)' }}>
@@ -1638,40 +1682,64 @@ function SessionDrawer({
 								</div>
 							);
 						})()}
-						<button
-							type="button"
-							className="flex w-full items-center justify-between px-3 py-2 text-sm"
-							title={`${currentModelName} · ${settingsLabel}`}
+						<div
+							data-model-controls
+							className="flex min-w-0 items-center text-sm"
 							style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderTop: (contextUsage && contextUsage.tokenLimit > 0 && !draft) ? 'none' : undefined, borderRadius: (contextUsage && contextUsage.tokenLimit > 0 && !draft) ? (showModelPicker ? '0' : '0 0 0.5rem 0.5rem') : (showModelPicker ? '0.5rem 0.5rem 0 0' : '0.5rem') }}
-							onClick={() => {
-								const opening = !showModelPicker;
-								setShowModelPicker(opening);
-								if (opening && onFetchModels) onFetchModels().then(setLiveModels).catch(e => setModelSettingsError(`Could not load model capabilities: ${String(e)}`));
-							}}
 						>
-							<div className="flex min-w-0 items-center gap-2">
-								<svg className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+							<button type="button" aria-label={`Model: ${currentModelName}`} aria-expanded={showModelPicker === 'model'}
+								className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left" style={{ minHeight: 44 }}
+								title={currentModelName} onClick={() => toggleModelPicker('model')}>
+								<svg aria-hidden="true" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
 									<circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12" />
 								</svg>
-								<span className="truncate">{currentModelName} <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>· {settingsLabel}</span></span>
-							</div>
-							<span style={{ color: 'var(--text-muted)' }}>{showModelPicker ? '\u25b4' : '\u25be'}</span>
-						</button>
+								<span className="truncate">{currentModelName}</span>
+								<span className="shrink-0" aria-hidden="true">▾</span>
+							</button>
+							<span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
+							{isAuto ? (
+								<button type="button" aria-label={`Optimized for: ${optimizationLabel}`} aria-expanded={showModelPicker === 'auto'}
+									className="flex shrink-0 items-center gap-1 px-2" style={{ minHeight: 44, maxWidth: '60%' }}
+									title={`Optimized for: ${optimizationLabel}`} onClick={() => toggleModelPicker('auto')}>
+									<span className="truncate">{optimizationLabel}</span><span aria-hidden="true">▾</span>
+								</button>
+							) : (
+								<>
+									<button type="button" aria-label={`Reasoning effort: ${effortLabel}`} aria-expanded={showModelPicker === 'effort'}
+										className="flex shrink-0 items-center gap-1 px-2" style={{ minHeight: 44, maxWidth: '38%' }}
+										title={`Reasoning effort: ${effortLabel}`} onClick={() => toggleModelPicker('effort')}>
+										<span className="truncate">{effortLabel}</span><span aria-hidden="true">▾</span>
+									</button>
+									<span aria-hidden="true" style={{ color: 'var(--text-muted)' }}>·</span>
+									<button type="button" aria-label={`Context window: ${contextLabel}`} aria-expanded={showModelPicker === 'context'}
+										className="flex shrink-0 items-center gap-1 px-2" style={{ minHeight: 44, maxWidth: '32%' }}
+										title={`Context window: ${contextLabel}`} onClick={() => toggleModelPicker('context')}>
+										<span className="truncate">{contextLabel}</span><span aria-hidden="true">▾</span>
+									</button>
+								</>
+							)}
+						</div>
 						{showModelPicker && (
-							<div className="absolute z-10 overflow-hidden" style={{ left: 0, right: 0, top: '100%', border: '1px solid var(--border)', borderTop: 'none', borderRadius: '0 0 0.5rem 0.5rem', boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}>
+							<div data-model-menu className="absolute z-10 overflow-hidden" style={{ left: 0, right: 0, top: '100%', background: 'var(--surface)', border: '1px solid var(--border)', borderTop: 'none', borderRadius: '0 0 0.5rem 0.5rem', boxShadow: '0 8px 24px rgba(0,0,0,0.4)' }}>
+							<div className="px-3 py-2 text-xs font-medium" style={{ borderBottom: '1px solid var(--border)', color: 'var(--text-muted)' }}>
+								{showModelPicker === 'model' ? 'Model' : showModelPicker === 'effort' ? 'Reasoning effort' : showModelPicker === 'context' ? 'Context window' : 'Optimized for'}
+							</div>
 							<div
 								className="chat-scroll max-h-56 overflow-y-auto py-1"
 								style={{ background: 'var(--surface)' }}
 							>
-								{models.map(m => (
+								{showModelPicker === 'model' && models.map(m => (
 									<button
 										key={m.id}
 										type="button"
+										aria-pressed={m.id === currentModelId}
+										disabled={settingsDisabled}
 										className="flex w-full items-center gap-2 px-3 py-2 text-sm"
 										style={{ background: m.id === currentModelId ? 'var(--primary-tint)' : 'transparent' }}
-										onClick={() => onChangeModel(m.id, {
+										onClick={() => applyModelSetting(m.id, {
 											reasoningEffort: selectedSettings?.reasoningEffort && m.supportedReasoningEfforts?.includes(selectedSettings.reasoningEffort) ? selectedSettings.reasoningEffort : null,
 											contextTier: m.supportsLongContext && selectedSettings?.contextTier === 'long_context' ? 'long_context' : 'default',
+											...(m.id === 'auto' ? { autoTier: selectedSettings?.autoTier ?? null } : {}),
 										})}
 									>
 										<span className="w-4 text-xs shrink-0" style={{ color: 'var(--primary)' }}>
@@ -1682,7 +1750,7 @@ function SessionDrawer({
 											{(!!m.contextWindow || m.vision || m.reasoning || (m.multiplier != null && m.multiplier > 0)) && (
 												<div className="flex items-center gap-2 mt-0.5" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
 													{m.multiplier != null && m.multiplier > 0 && <span>{m.multiplier}×</span>}
-													{(m as any).priceCategory && <span style={{ color: (m as any).priceCategory === 'high' ? 'var(--warning)' : (m as any).priceCategory === 'low' ? 'var(--success)' : 'var(--accent)' }}>{(m as any).priceCategory}</span>}
+													{m.priceCategory && <span style={{ color: m.priceCategory === 'high' ? 'var(--warning)' : m.priceCategory === 'low' ? 'var(--success)' : 'var(--accent)' }}>{m.priceCategory}</span>}
 													{m.contextWindow ? <span>{(m.contextWindow / 1000).toFixed(0)}k</span> : null}
 													{m.vision && <span>vision</span>}
 													{m.reasoning && <span>thinking</span>}
@@ -1691,54 +1759,69 @@ function SessionDrawer({
 										</div>
 									</button>
 								))}
+								{showModelPicker === 'effort' && !isAuto && (
+									<>
+										<button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-sm text-left" disabled={settingsDisabled || effortOptions.length === 0}
+											aria-pressed={!selectedSettings?.reasoningEffort} onClick={() => applyModelSetting(currentModelId!, { reasoningEffort: null })}>
+											<span className="w-4 shrink-0">{!selectedSettings?.reasoningEffort ? '✓' : ''}</span>
+											{currentModel?.defaultReasoningEffort ? `Default (${currentModel.defaultReasoningEffort})` : 'Default'}
+										</button>
+										{selectedSettings?.reasoningEffort && !effortOptions.includes(selectedSettings.reasoningEffort) && (
+											<div className="px-3 py-2 text-sm">{effortLabel} (current; unavailable for selection)</div>
+										)}
+										{effortOptions.map(effort => (
+											<button key={effort} type="button" className="flex w-full items-center gap-2 px-3 py-2 text-sm text-left" disabled={settingsDisabled}
+												aria-pressed={selectedSettings?.reasoningEffort === effort} onClick={() => applyModelSetting(currentModelId!, { reasoningEffort: effort })}>
+												<span className="w-4 shrink-0">{selectedSettings?.reasoningEffort === effort ? '✓' : ''}</span>
+												{effort[0].toUpperCase() + effort.slice(1)}
+											</button>
+										))}
+									</>
+								)}
+								{showModelPicker === 'context' && !isAuto && (['default', 'long_context'] as const)
+									.filter(tier => tier === 'default' || currentModel?.supportsLongContext || selectedSettings?.contextTier === 'long_context')
+									.map(tier => (
+										<button key={tier} type="button" className="flex w-full items-center gap-2 px-3 py-2 text-sm text-left"
+											disabled={settingsDisabled || (tier === 'long_context' && !currentModel?.supportsLongContext)}
+											aria-pressed={(selectedSettings?.contextTier ?? 'default') === tier}
+											onClick={() => applyModelSetting(currentModelId!, { contextTier: tier })}>
+											<span className="w-4 shrink-0">{(selectedSettings?.contextTier ?? 'default') === tier ? '✓' : ''}</span>
+											{currentModel?.contextWindows?.[tier] ? formatContextWindow(currentModel.contextWindows[tier]!) : tier === 'default' ? 'Standard (size not reported)' : 'Long (size not reported)'}
+										</button>
+									))}
+								{showModelPicker === 'auto' && isAuto && autoRouting && (
+									<>
+										<button type="button" className="flex w-full items-center gap-2 px-3 py-2 text-sm text-left" disabled={settingsDisabled}
+											aria-pressed={!selectedSettings?.autoTier} onClick={() => applyModelSetting('auto', { autoTier: null })}>
+											<span className="w-4 shrink-0">{!selectedSettings?.autoTier ? '✓' : ''}</span>
+											{autoRouting.defaultTier ? `Default (${autoRouting.tiers.find(t => t.id === autoRouting.defaultTier)?.name ?? autoRouting.defaultTier})` : 'Copilot default'}
+										</button>
+										{selectedSettings?.autoTier && !autoRouting.tiers.some(t => t.id === selectedSettings.autoTier) && (
+											<div className="px-3 py-2 text-sm">{optimizationLabel} (current; unavailable for selection)</div>
+										)}
+										{autoRouting.tiers.map(tier => (
+											<button key={tier.id} type="button" className="flex w-full items-center gap-2 px-3 py-2 text-sm text-left"
+												disabled={settingsDisabled || !tier.enabled} title={tier.reason}
+												aria-pressed={selectedSettings?.autoTier === tier.id} onClick={() => applyModelSetting('auto', { autoTier: tier.id })}>
+												<span className="w-4 shrink-0">{selectedSettings?.autoTier === tier.id ? '✓' : ''}</span>
+												{tier.name}{!tier.enabled ? ' (unavailable)' : ''}
+											</button>
+										))}
+									</>
+								)}
 							</div>
-							<div className="border-t px-3 py-2 space-y-2 text-xs" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
-								<div style={{ color: 'var(--text-muted)' }}>{draft ? 'Settings for the new session' : 'Effective settings'} · {currentModelName}</div>
-								{!draft && modelSettings && !modelSettings.reasoningEffort && (
-									<div style={{ color: 'var(--text-muted)' }}>Without an explicit effort, the service chooses the level and does not report it here. Select an effort to use a known level. Context size is the session's reported token allowance, not the model catalog maximum.</div>
-								)}
-								{modelSettingsError && <div role="alert" style={{ color: 'var(--warning)' }}>{modelSettingsError}</div>}
-								{!isAuto && effortOptions.length > 0 && (
-									<label className="flex items-center justify-between gap-2">Effort
-										<select aria-label="Reasoning effort" disabled={!draft && (!modelSettings || modelSettingsPending)} value={draft ? draftModelOptions.reasoningEffort ?? '' : modelSettings?.reasoningEffort ?? ''}
-											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
-											onChange={e => onChangeModel(currentModelId!, { reasoningEffort: e.target.value || null })}>
-											<option value="">{currentModel?.defaultReasoningEffort ? `Default (${currentModel.defaultReasoningEffort})` : 'Server-managed (level not reported)'}</option>
-											{!draft && modelSettings?.reasoningEffort && !effortOptions.includes(modelSettings.reasoningEffort) && <option value={modelSettings.reasoningEffort}>{modelSettings.reasoningEffort} (current)</option>}
-											{effortOptions.map(effort => <option key={effort} value={effort}>{effort}</option>)}
-										</select>
-									</label>
-								)}
-								{isAuto && <div style={{ color: 'var(--text-muted)' }}>Effort is managed by Auto.</div>}
-								{isAuto && !autoRouting && !modelSettingsError && <div style={{ color: 'var(--text-muted)' }}>{draft ? 'Routing preferences are available after creating the session, if advertised by the runtime.' : 'No routing preferences advertised by this runtime.'}</div>}
-								{isAuto && autoRouting && (
-									<label className="flex items-center justify-between gap-2">Routing
-										<select aria-label="Auto routing preference" disabled={!modelSettings} value={modelSettings?.autoTier ?? ''}
-											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
-											onChange={e => onChangeModel('auto', { autoTier: e.target.value || null })}>
-											<option value="">Provider default</option>
-											{modelSettings?.autoTier && !autoRouting.tiers.some(t => t.id === modelSettings.autoTier) && <option value={modelSettings.autoTier}>{modelSettings.autoTier} (current)</option>}
-											{autoRouting.tiers.map(t => <option key={t.id} value={t.id} disabled={!t.enabled} title={t.reason}>{t.name}{!t.enabled ? ' (unavailable)' : ''}</option>)}
-										</select>
-									</label>
-								)}
-								{selectedSettings?.pendingAutoTier !== undefined && <div style={{ color: 'var(--warning)' }}>Routing pending next turn: {selectedSettings.pendingAutoTier ?? 'Provider default'}</div>}
-								{selectedSettings?.activatingAutoTier !== undefined && <div style={{ color: 'var(--warning)' }}>Activating routing: {selectedSettings.activatingAutoTier ?? 'Provider default'}</div>}
-								{(currentModel?.supportsLongContext || selectedSettings?.contextTier === 'long_context') && (
-									<label className="flex items-center justify-between gap-2">Context
-										<select aria-label="Context tier" disabled={!draft && (!modelSettings || modelSettingsPending)} value={selectedSettings?.contextTier ?? ''}
-											style={{ background: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)', borderRadius: 4, padding: '3px 6px' }}
-											onChange={e => onChangeModel(currentModelId!, { contextTier: e.target.value as 'default' | 'long_context' })}>
-											{!selectedSettings?.contextTier && <option value="" disabled>{modelSettings ? 'Runtime default' : 'Loading'}</option>}
-											<option value="default">Standard</option>
-											<option value="long_context" disabled={!currentModel?.supportsLongContext}>Long (tier pricing applies)</option>
-										</select>
-									</label>
-								)}
-								{modelSettingsPending && <div style={{ color: 'var(--warning)' }}>Change queued until current work finishes. The label still shows effective settings.</div>}
+							<div className="border-t px-3 py-2 text-xs" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+								{showModelPicker === 'effort' && (effortOptions.length === 0 ? 'No reasoning effort choices advertised by this runtime.' : 'Default keeps Copilot’s reasoning effort unless you explicitly select a level.')}
+								{showModelPicker === 'context' && 'Sizes include input and output capacity. The usage bar measures input allowance. Long context may have different pricing.'}
+								{showModelPicker === 'auto' && (autoRouting ? autoRouting.documentedFallback ? 'Documented Copilot tiers. The CLI validates your choice; changes activate on a subsequent Auto turn.' : 'Auto manages model, reasoning effort, and context.' : draft ? 'Copilot default. Optimization choices are available after creating the session, if advertised by the runtime.' : 'Copilot default. This CLI runtime does not expose optimization choices for this session.')}
+								{showModelPicker === 'model' && (draft ? 'Settings for the new session' : 'Select a model, or Auto to let Copilot choose.')}
 							</div>
 							</div>
 						)}
+						{modelSettingsError && <div role="alert" className="mt-1 text-xs" style={{ color: 'var(--warning)' }}>{modelSettingsError}</div>}
+						{selectedSettings?.pendingAutoTier !== undefined && <div className="mt-1 text-xs" style={{ color: 'var(--warning)' }}>Optimization pending next turn: {autoRouting?.tiers.find(t => t.id === selectedSettings.pendingAutoTier)?.name ?? selectedSettings.pendingAutoTier ?? 'Default'}</div>}
+						{selectedSettings?.activatingAutoTier !== undefined && <div className="mt-1 text-xs" style={{ color: 'var(--warning)' }}>Activating optimization: {autoRouting?.tiers.find(t => t.id === selectedSettings.activatingAutoTier)?.name ?? selectedSettings.activatingAutoTier ?? 'Default'}</div>}
+						{modelSettingsPending && <div className="mt-1 text-xs" style={{ color: 'var(--warning)' }}>Change queued until current work finishes. The row still shows effective settings.</div>}
 					</div>
 					{/* Agent selector — only for active sessions (not draft) */}
 					{!draft && activeSessionId && (
@@ -2934,6 +3017,7 @@ export default function App() {
 								timestamp: historyTimestampRef.current ?? Date.now(),
 								bytes: new TextEncoder().encode(streamingRef.current).length,
 								intermediate: event.intermediate || undefined,
+								model: event.model,
 								toolSummary: event.toolSummary || undefined,
 								questionChoices: event.questionChoices || undefined,
 								agentId: (event as { agentId?: string }).agentId,
@@ -3025,7 +3109,7 @@ export default function App() {
 						} else {
 							setMessages((prev) => {
 								if (prev.some(m => m.role === role && m.content === content)) return prev;
-								return [...prev, { id: `sync-${Date.now()}-${Math.random()}`, role, content, timestamp: Date.now(), toolSummary: event.toolSummary || undefined }];
+								return [...prev, { id: `sync-${Date.now()}-${Math.random()}`, role, content, timestamp: Date.now(), toolSummary: event.toolSummary || undefined, model: event.model }];
 							});
 							// CLI turn produced a reply — clear thinking
 							setIsThinking(false);
@@ -3049,6 +3133,7 @@ export default function App() {
 							content,
 							reasoning: reasoningRef.current || undefined,
 							intermediate: event.intermediate || undefined,
+							model: event.model,
 							toolCallIds: toolCallIds || undefined,
 							timestamp: Date.now(),
 							agentId: (event as { agentId?: string }).agentId,
@@ -3785,7 +3870,11 @@ export default function App() {
 	const changeModel = useCallback((modelId: string, options?: ModelOptions) => {
 		if (draftSession) {
 			setActiveModel(modelId);
-			setDraftModelOptions(prev => options ? { ...prev, ...options } : {});
+			setDraftModelOptions(prev => {
+				const next = options ? { ...prev, ...options } : {};
+				if (modelId !== 'auto') delete next.autoTier;
+				return next;
+			});
 			return;
 		}
 		const socket = wsRef.current;
@@ -6249,7 +6338,7 @@ export default function App() {
 								)}
 								{msg.role === 'assistant'
 									? (msg.content.trim() || !msg.images?.length
-										? <AssistantMessageBlock content={msg.content} timestamp={msg.timestamp} bytes={msg.bytes} />
+										? <AssistantMessageBlock content={msg.content} timestamp={msg.timestamp} bytes={msg.bytes} model={msg.model} />
 										: null)
 									: <>
 										{msg.askUserChoices && msg.askUserChoices.length > 0 && (
@@ -6274,7 +6363,8 @@ export default function App() {
 										{renderAsAgent ? <AssistantMarkdown content={msg.content} /> : <div className="whitespace-pre-wrap break-words">{msg.content}</div>}
 										<div className="mt-1 flex items-center justify-between gap-2 text-xs opacity-50">
 											<span>
-												{new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+												{formatMessageTimestamp(msg.timestamp)}
+												{msg.role === 'assistant' && msg.model && ` · ${msg.model}`}
 												{msg.queued && ' • queued'}
 											</span>
 											<CopyButton text={msg.content} />

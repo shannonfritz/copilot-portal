@@ -990,6 +990,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		// Exception: messages followed by ask_user are user-facing, not intermediate
 		const roundMsgs: string[] = [];
 		const roundAgentIds: (string | undefined)[] = []; // per-message sub-agent origin (parallel to roundMsgs)
+		const roundModels: (string | undefined)[] = [];
 		const roundTimestamps: (number | undefined)[] = [];
 		const roundFollowingTools: (string | null)[] = [];
 		const roundPerMsgTools: Array<Array<ToolSummaryEntry & { toolCallId?: string }>> = []; // per-message tools
@@ -1064,7 +1065,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 				// Emit the message content or tool-only row
 				if (content || toolSummary) {
 					if (content) result.push({ type: 'delta', content, timestamp: roundTimestamps[i] });
-					result.push({ type: 'idle', intermediate: intermediate || undefined, toolSummary, agentId, agentName });
+					result.push({ type: 'idle', intermediate: intermediate || undefined, toolSummary, agentId, agentName, model: roundModels[i] });
 				}
 
 				// Emit any buffered ask_user Q&A
@@ -1089,6 +1090,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			roundImages.length = 0;
 			roundMsgs.length = 0;
 			roundAgentIds.length = 0;
+			roundModels.length = 0;
 			roundTimestamps.length = 0;
 			roundFollowingTools.length = 0;
 			roundPerMsgTools.length = 0;
@@ -1123,8 +1125,9 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 					roundPerMsgTools[roundMsgs.length - 1] = currentMsgTools;
 					currentMsgTools = [];
 				}
-				const d = raw.data as { content?: string; toolRequests?: Array<{ name?: string; toolCallId?: string }> };
+				const d = raw.data as { content?: string; model?: string; toolRequests?: Array<{ name?: string; toolCallId?: string }> };
 				roundMsgs.push(d.content ?? '');
+				roundModels.push(d.model);
 				roundAgentIds.push((raw as { agentId?: string }).agentId);
 				roundTimestamps.push(ts);
 				const hasToolRequests = Array.isArray(d.toolRequests) && d.toolRequests.length > 0;
@@ -1294,7 +1297,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 					// Skip empty assistant messages — SDK noise that causes false idle
 					if (content) {
 						const tools = toolsForMsg.get(windowIdx);
-						this.broadcast({ type: 'sync', role: 'assistant', content, toolSummary: tools });
+						this.broadcast({ type: 'sync', role: 'assistant', content, toolSummary: tools, model: (msg.data as { model?: string })?.model });
 					}
 				}
 			}
@@ -1520,12 +1523,19 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	}
 
 	async getAutoRouting(): Promise<AutoRouting | null> {
-		const { auto } = await this.session.rpc.model.list();
+		const { auto, providers } = await this.session.rpc.model.list({ skipCache: true });
 		return auto ? {
 			defaultTier: auto.defaultTier,
 			tiers: auto.tiers.filter(t => t.type === 'auto').map(t => ({
 				id: t.id, name: t.displayName, enabled: t.status.enabled, reason: t.status.message ?? t.status.reason,
 			})),
+		} : !providers?.length || providers.some(provider => provider.kind === 'copilot') ? {
+			documentedFallback: true,
+			tiers: [
+				{ id: 'efficiency', name: 'Efficiency', enabled: true },
+				{ id: 'balance', name: 'Balance', enabled: true },
+				{ id: 'intelligence', name: 'Intelligence', enabled: true },
+			],
 		} : null;
 	}
 
@@ -1535,6 +1545,10 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			if (this.pendingModelConfirmation !== model) throw new Error('Model confirmation expired. Select the model again.');
 			if (this.isTurnActive) throw new Error('Wait for the current turn to finish before compacting and changing models.');
 			options = this.pendingModelOptions;
+		}
+		if (model !== 'auto' && options.autoTier === null) {
+			options = { ...options };
+			delete options.autoTier;
 		}
 		this.pendingModelConfirmation = null;
 		if (compact) await this.session.rpc.history.compact();
@@ -1980,7 +1994,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	}
 
 	private onAssistantMessage(data: unknown): void {
-		const d = data as { content?: string; toolRequests?: unknown[] };
+		const d = data as { content?: string; model?: string; toolRequests?: unknown[] };
 		const content = d.content ?? '';
 		this.log(`[Session] Assistant message: ${content.slice(0, 200)}`);
 		// Accumulate estimated tokens (chars/4) for proactive compaction
@@ -2005,6 +2019,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		const toolCallIds = toolReqs.filter(t => t.toolCallId && t.name !== 'report_intent').map(t => t.toolCallId);
 		this.broadcast({
 			type: 'message_end',
+			model: d.model,
 			intermediate: isIntermediate || undefined,
 			toolCallIds: toolCallIds.length > 0 ? toolCallIds : undefined,
 			...this.agentTag(),

@@ -2,6 +2,25 @@
 
 All notable changes to Copilot Portal are documented here.
 
+## v0.8.7-rc.4 — Model controls, response metadata, tunnel recovery
+
+### 🤖 Model settings
+- **Independent pickers** — select model, supported reasoning effort, and context tier from a compact single-line row, with tier window sizes and measured session input usage.
+- **Honest defaults and switches** — preserve runtime defaults, show pending changes separately, and require confirmation before context-reducing compaction.
+- **Auto routing** — offer Efficiency, Balance, and Intelligence when Copilot omits discovery metadata, preserve advertised restrictions, and fix switching from Auto back to a named model.
+
+### 💬 Chat and console
+- **Response metadata** — show local `YYYY-Mmm-dd` dates before message times and the actual producing model when recorded, including history and synchronized responses.
+- **Readable streaming output** — follow new shell output unless scrolled up, strip terminal color/control sequences, and keep output rows out of completed tool counts.
+- **Question replay** — restore the history preceding a pending `ask_user` prompt and clear abandoned questions when stopped.
+
+### 🌐 Tunnel and startup
+- **Tunnel recovery** — retry saved auto-start tunnels after startup failures, expose connection/retry status, and offer an upgrade when the service rejects an outdated devtunnel CLI.
+- **Fewer duplicate tabs** — give existing Portal tabs time to reconnect before opening a new browser tab.
+
+### 🔗 SDK
+- **Compatibility baseline** — pin CLI 1.0.98 and SDK 1.0.22 for reproducible container installs and update session settings, quota, and recovery integration.
+
 ## v0.8.7 — CLI watchdog, crash-loop quarantine, tunnel resilience
 
 > Release candidate. Ships the fixes below for validation before a stable v0.8.7.
@@ -30,15 +49,16 @@ All notable changes to Copilot Portal are documented here.
 - **Windows paths stay literal** *(rc.3)* — ask-user/replayed text no longer decodes `\t`, `\n`, or `\f` inside Windows path-looking strings as tabs/newlines/form-feeds, so paths like `C:\tools\new\file.txt` remain intact.
 
 ### 🔗 SDK
-- **Measured context and honest effort** — the closed picker now shows the live session's token allowance (for example 272K), not just a context tier; unreported service-chosen effort is identified as server-managed rather than assigned a guessed level.
-- **Default settings labels** — sessions without explicit effort/context overrides now show runtime/model defaults instead of misleading “unknown” labels; explicitly reported values remain authoritative.
-- **Effort and context controls** — the existing model picker now exposes supported reasoning levels and context tiers, with effective settings on its single-line closed label and confirmation before context-reducing compaction.
-- **Auto-aware settings** — keeps Auto effort runtime-managed, shows only advertised routing preferences, and distinguishes pending/activating preferences from effective state.
+- **Independent settings pickers** — model, effort, and context have separate menus on one compact row; context tiers show catalog input/output window sizes, with measured input allowance shown separately.
+- **Default settings labels** — explicit or advertised default effort remains authoritative; otherwise Default preserves the runtime's choice rather than assigning a guessed level.
+- **Effort and context controls** — expose supported reasoning levels and context tiers, with confirmation before context-reducing compaction.
+- **Auto-aware settings** — offer advertised routing preferences or the three documented Copilot tiers when discovery metadata is absent; preserve advertised restrictions, distinguish pending preferences, and omit Auto-only parameters when switching to a named model.
 - **Session settings continuity** — refreshes effective settings on connect, model/agent changes, and turn completion; applies draft settings before the first prompt and ignores stale asynchronous reads.
-- **Stable compatibility baseline** — local validation now targets CLI 1.0.97 / SDK 1.0.21; ask-user callback types are derived from the public session configuration and quota calls use the current RPC signature.
+- **Stable compatibility baseline** — CLI 1.0.98 / SDK 1.0.22 are pinned for container installs; ask-user callback types are derived from the public session configuration and quota calls use the current RPC signature.
 - **Live shell output** — handles append-only `tool.shell_output`, deduplicates chunks and retains a bounded 64K-character tail per active tool, with legacy snapshot support.
 - **Accurate tool counts** — completing a streamed tool no longer turns its output row into an extra unnamed tool in the conversation summary.
-- **Console output layout** — streamed output trims leading blank lines, shows six complete lines, and follows new output unless you scroll up.
+- **Console output layout** — streamed output trims leading blank lines, shows six complete lines, follows new output unless you scroll up, and strips terminal color/control sequences for display.
+- **Message metadata** — timestamps include the local date; assistant responses show their recorded producing model in live output, history, and synchronized replies, without guessing missing attribution.
 - **Truthful model selection** — reflects the applied model rather than an optimistic selection, reports queued changes and failures, and asks before compacting when a switch requires a smaller context window.
 - **Runtime-first session recovery** — normal resumes leave transcripts to the CLI's interrupted-work recovery; legacy tool repair is only attempted after a specific orphaned-tool resume failure in an owned runtime, never before joining a shared session.
 - **CLI + SDK updated** *(rc.3)* — bundled `@github/copilot` bumped to 1.0.86 and `@github/copilot-sdk` to 1.0.14, matching npm latest for the container image.
