@@ -16,9 +16,11 @@ All notable changes to Copilot Portal are documented here.
 
 ### 🌐 Tunnel and startup
 - **Tunnel recovery** — retry saved auto-start tunnels after startup failures, expose connection/retry status, and offer an upgrade when the service rejects an outdated devtunnel CLI.
+- **Tunnel status dot** — a third status indicator shows stopped, starting, running, retrying, or needs-attention state, with the reason and retry details on hover.
 - **Fewer duplicate tabs** — give existing Portal tabs time to reconnect before opening a new browser tab.
 
 ### 🔗 SDK
+- **SDK API modernization** — replace deprecated `session.setModel()` with `session.rpc.model.switchTo()`, derive ask-user types from public session configuration, and update the quota RPC call to its required argument signature.
 - **Compatibility baseline** — pin CLI 1.0.98 and SDK 1.0.22 for reproducible container installs and update session settings, quota, and recovery integration.
 
 ## v0.8.7 — CLI watchdog, crash-loop quarantine, tunnel resilience
