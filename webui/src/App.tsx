@@ -2193,6 +2193,7 @@ export default function App() {
 	const carriedFinalRef = useRef<Message | null>(null); // pendingMsgRef captured across a mid-turn history_start so a resync can't drop an already-emitted final message
 	const deferredAskHistoryRef = useRef<Message[] | null>(null); // shorter active-turn replay to adopt if an ask_user arrives right after history_end
 	const flushedInputReqRef = useRef<string | null>(null); // requestId whose pre-prompt stream we've already flushed (probes re-broadcast the same input_request)
+	const askFlushedMsgIdRef = useRef<string | null>(null); // message committed early by an ask_user; its message_end updates that bubble's reasoning instead of adding another
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	const inputContainerRef = useRef<HTMLDivElement>(null);
 	const isStoppingRef = useRef(false);
@@ -2621,7 +2622,7 @@ export default function App() {
 					mcpServerName?: string;
 					displayLabel?: string;
 					intermediate?: boolean;
-					role?: string;
+					reasoning?: string;
 					images?: string[];
 					imageTool?: ToolSummaryItem;
 					turnActive?: boolean;
@@ -2659,6 +2660,7 @@ export default function App() {
 					// Clear any in-progress streaming from a previous connection
 					streamingRef.current = '';
 					reasoningRef.current = '';
+					askFlushedMsgIdRef.current = null;
 					lastStreamedRef.current = '';
 					// A completed FINAL assistant message may be sitting in pendingMsgRef,
 					// buffered while it waits for `idle` to attach a trailing tool summary. A
@@ -3014,6 +3016,7 @@ export default function App() {
 								id: `hist-${historyIdCounter.current++}-a`,
 								role: 'assistant',
 								content: streamingRef.current,
+								reasoning: event.reasoning || undefined,
 								timestamp: historyTimestampRef.current ?? Date.now(),
 								bytes: new TextEncoder().encode(streamingRef.current).length,
 								intermediate: event.intermediate || undefined,
@@ -3025,6 +3028,21 @@ export default function App() {
 							});
 							streamingRef.current = '';
 							historyTimestampRef.current = undefined;
+						} else if (event.reasoning) {
+							// Reasoning recorded on a message with no text (e.g. right before an
+							// ask_user) — keep it as its own row so the question has context.
+							historyBufferRef.current.push({
+								id: `hist-${historyIdCounter.current++}-r`,
+								role: 'assistant',
+								content: '',
+								reasoning: event.reasoning,
+								intermediate: true,
+								timestamp: event.timestamp ?? Date.now(),
+								model: event.model,
+								toolSummary: event.toolSummary || undefined,
+								agentId: (event as { agentId?: string }).agentId,
+								agentName: (event as { agentName?: string }).agentName,
+							});
 						} else if (event.toolSummary?.length) {
 							// Tool-only idle (no preceding delta) — attach to the last assistant message
 							const buf = historyBufferRef.current;
@@ -3124,15 +3142,26 @@ export default function App() {
 					const content = streamingRef.current.trim();
 					const toolCallIds = (event as { toolCallIds?: string[] }).toolCallIds;
 					const hasTools = toolCallIds && toolCallIds.length > 0;
+					// The recorded reasoning is complete; it replaces (never appends to) any streamed text.
+					let reasoning = event.reasoning || reasoningRef.current || undefined;
+					const askFlushedId = askFlushedMsgIdRef.current;
+					askFlushedMsgIdRef.current = null;
+					if (askFlushedId && !content) {
+						// An ask_user already committed this message's text early (with streamed
+						// reasoning). Upgrade that bubble's reasoning rather than add a duplicate.
+						if (event.reasoning) setMessages(prev => prev.map(m => m.id === askFlushedId ? { ...m, reasoning: event.reasoning } : m));
+						reasoning = undefined;
+					}
 
-					// Commit message if it has content OR has tools to track
-					if (content || hasTools) {
+					// Commit message if it has content, tools to track, or reasoning to show
+					if (content || hasTools || reasoning) {
 						const msg: Message = {
 							id: `msg-${Date.now()}`,
 							role: 'assistant',
 							content,
-							reasoning: reasoningRef.current || undefined,
-							intermediate: event.intermediate || undefined,
+							reasoning,
+							// A row with no text (tools/reasoning only) renders as an intermediate step.
+							intermediate: event.intermediate || !content || undefined,
 							model: event.model,
 							toolCallIds: toolCallIds || undefined,
 							timestamp: Date.now(),
@@ -3302,6 +3331,7 @@ export default function App() {
 					}
 					streamingRef.current = '';
 					reasoningRef.current = '';
+					askFlushedMsgIdRef.current = null;
 					setStreamingContent('');
 					setIsStreaming(false);
 					setIsThinking(false);
@@ -3362,6 +3392,7 @@ export default function App() {
 					setToolEvents([]);
 					streamingRef.current = '';
 					reasoningRef.current = '';
+					askFlushedMsgIdRef.current = null;
 					pendingMsgRef.current = null;
 					isCliTurnRef.current = false;
 					setCliApprovalInfo(null);
@@ -3515,6 +3546,7 @@ export default function App() {
 								timestamp: Date.now(),
 							};
 							setMessages(prev => prev.length > 0 && prev[prev.length - 1].content === msg.content && Date.now() - prev[prev.length - 1].timestamp < 2000 ? prev : [...prev, msg]);
+							askFlushedMsgIdRef.current = msg.id;
 							streamingRef.current = '';
 							reasoningRef.current = '';
 							setStreamingContent('');
@@ -4228,6 +4260,7 @@ export default function App() {
 		setThinkingText('');
 		setReasoningText('');
 		reasoningRef.current = '';
+		askFlushedMsgIdRef.current = null;
 		const attachments = pendingImages.length > 0
 			? pendingImages.map(img => ({ type: 'blob' as const, data: img.data, mimeType: img.mimeType, displayName: img.name }))
 			: undefined;
@@ -6199,18 +6232,17 @@ export default function App() {
 					})()}
 					{/* Interleave messages and tool events by timestamp */}
 					{(() => {
-						// Consolidate consecutive tool-only messages (no text, just toolSummary)
-						const visibleMessages = messages.filter(m => m.content.trim() || m.toolSummary?.length || m.images?.length);
+						// Consolidate consecutive rows with no text (tool summaries and/or reasoning)
+						const visibleMessages = messages.filter(m => m.content.trim() || m.toolSummary?.length || m.images?.length || (m.role === 'assistant' && m.reasoning));
+						const isStepOnly = (m: Message) => m.role === 'assistant' && !m.content.trim() && !m.images?.length && !m.questionChoices?.length && !!(m.toolSummary?.length || m.reasoning);
 						const consolidated: Message[] = [];
 						for (const msg of visibleMessages) {
-							const isToolOnly = !msg.content.trim() && msg.toolSummary?.length;
 							const prev = consolidated[consolidated.length - 1];
-							const prevIsToolOnly = prev && !prev.content.trim() && prev.toolSummary?.length;
-							if (isToolOnly && prevIsToolOnly && prev.toolSummary) {
-								// Merge into previous tool-only message
+							if (prev && isStepOnly(msg) && isStepOnly(prev)) {
 								consolidated[consolidated.length - 1] = {
 									...prev,
-									toolSummary: [...prev.toolSummary, ...(msg.toolSummary ?? [])],
+									toolSummary: prev.toolSummary || msg.toolSummary ? [...(prev.toolSummary ?? []), ...(msg.toolSummary ?? [])] : undefined,
+									reasoning: [prev.reasoning, msg.reasoning].filter(Boolean).join('\n\n') || undefined,
 								};
 							} else {
 								consolidated.push(msg);

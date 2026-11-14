@@ -19,6 +19,7 @@ import * as net from 'node:net';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cliNodeOptions, cliSpawnEnv, cliHeapMb, containerMemoryLimitMb } from './cli-env.js';
+import { npmAllowRemoteFlag } from './npm-config.js';
 
 function log(msg: string): void {
 	const now = new Date();
@@ -106,13 +107,9 @@ function depsStampVersion(): string | null {
 
 function runNpmInstallForLauncher(): void {
 	log('[Launcher] Refreshing dependencies before server restart...');
-	const flags = '--no-fund --no-audit --fetch-retries=0 --fetch-timeout=60000';
-	try {
-		execSync(`npm install ${flags}`, { cwd: PROJECT_ROOT, stdio: 'inherit', timeout: 10 * 60 * 1000 });
-	} catch (e) {
-		log(`[Launcher] Configured registry install failed; retrying against public npmjs... (${String(e).split('\n')[0]})`);
-		execSync(`npm install ${flags} --registry=https://registry.npmjs.org/`, { cwd: PROJECT_ROOT, stdio: 'inherit', timeout: 10 * 60 * 1000 });
-	}
+	// Configured registry only: managed devices block public npm and toast on every attempt.
+	const flags = `--no-fund --no-audit --fetch-retries=0 --fetch-timeout=60000${npmAllowRemoteFlag()}`;
+	execSync(`npm install ${flags}`, { cwd: PROJECT_ROOT, stdio: 'inherit', timeout: 10 * 60 * 1000 });
 	const ver = packageVersion();
 	if (ver) {
 		fs.writeFileSync(DEPS_STAMP, ver);

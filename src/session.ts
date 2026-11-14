@@ -215,6 +215,7 @@ export interface PortalEvent {
 	modelSettings?: ModelSettings | null;
 	modelSettingsPending?: boolean;
 	intermediate?: boolean; // true for assistant.message events that were mid-turn (history replay)
+	reasoning?: string; // complete reasoning recorded on assistant.message; replaces any streamed reasoning_delta text
 	timestamp?: number; // ms epoch — set on history events if the SDK provides it
 	toolSummary?: ToolSummaryEntry[];
 	askUserChoices?: string[]; // choices that were presented for an ask_user response
@@ -991,6 +992,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		const roundMsgs: string[] = [];
 		const roundAgentIds: (string | undefined)[] = []; // per-message sub-agent origin (parallel to roundMsgs)
 		const roundModels: (string | undefined)[] = [];
+		const roundReasoning: (string | undefined)[] = [];
 		const roundTimestamps: (number | undefined)[] = [];
 		const roundFollowingTools: (string | null)[] = [];
 		const roundPerMsgTools: Array<Array<ToolSummaryEntry & { toolCallId?: string }>> = []; // per-message tools
@@ -1062,10 +1064,12 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 				const agentId = roundAgentIds[i];
 				const agentName = agentId ? subagentNames.get(agentId) : undefined;
 
-				// Emit the message content or tool-only row
-				if (content || toolSummary) {
+				// Emit the message content, tool-only row, or reasoning-only row. A reasoning-only
+				// row keeps the context for a question asked without any preceding text.
+				const reasoning = roundReasoning[i];
+				if (content || toolSummary || reasoning) {
 					if (content) result.push({ type: 'delta', content, timestamp: roundTimestamps[i] });
-					result.push({ type: 'idle', intermediate: intermediate || undefined, toolSummary, agentId, agentName, model: roundModels[i] });
+					result.push({ type: 'idle', intermediate: intermediate || undefined, toolSummary, agentId, agentName, model: roundModels[i], reasoning, timestamp: roundTimestamps[i] });
 				}
 
 				// Emit any buffered ask_user Q&A
@@ -1091,6 +1095,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			roundMsgs.length = 0;
 			roundAgentIds.length = 0;
 			roundModels.length = 0;
+			roundReasoning.length = 0;
 			roundTimestamps.length = 0;
 			roundFollowingTools.length = 0;
 			roundPerMsgTools.length = 0;
@@ -1125,9 +1130,10 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 					roundPerMsgTools[roundMsgs.length - 1] = currentMsgTools;
 					currentMsgTools = [];
 				}
-				const d = raw.data as { content?: string; model?: string; toolRequests?: Array<{ name?: string; toolCallId?: string }> };
+				const d = raw.data as { content?: string; model?: string; reasoningText?: string; toolRequests?: Array<{ name?: string; toolCallId?: string }> };
 				roundMsgs.push(d.content ?? '');
 				roundModels.push(d.model);
+				roundReasoning.push(d.reasoningText?.trim() || undefined);
 				roundAgentIds.push((raw as { agentId?: string }).agentId);
 				roundTimestamps.push(ts);
 				const hasToolRequests = Array.isArray(d.toolRequests) && d.toolRequests.length > 0;
@@ -1994,7 +2000,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 	}
 
 	private onAssistantMessage(data: unknown): void {
-		const d = data as { content?: string; model?: string; toolRequests?: unknown[] };
+		const d = data as { content?: string; model?: string; reasoningText?: string; toolRequests?: unknown[] };
 		const content = d.content ?? '';
 		this.log(`[Session] Assistant message: ${content.slice(0, 200)}`);
 		// Accumulate estimated tokens (chars/4) for proactive compaction
@@ -2020,6 +2026,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		this.broadcast({
 			type: 'message_end',
 			model: d.model,
+			reasoning: d.reasoningText?.trim() || undefined,
 			intermediate: isIntermediate || undefined,
 			toolCallIds: toolCallIds.length > 0 ? toolCallIds : undefined,
 			...this.agentTag(),
@@ -3042,35 +3049,15 @@ export class SessionPool {
 		return discovered.map(s => ({ ...s, status: s.enabled ? 'connected' : 'pending', ...(configMap.get(s.name) ? { config: configMap.get(s.name) } : {}) }));
 	}
 
-	/** Gather MCP server configs from ~/.copilot/mcp-config.json and installed plugins */
+	/** Preserve user configs; native discovery loads plugins with their installation context. */
 	private loadMcpServers(): Record<string, any> {
 		const servers: Record<string, any> = {};
 		const home = os.homedir();
-		// 1. User config
 		try {
 			const configPath = path.join(home, '.copilot', 'mcp-config.json');
 			if (fs.existsSync(configPath)) {
 				const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 				if (config.mcpServers) Object.assign(servers, config.mcpServers);
-			}
-		} catch { /* ignore */ }
-		// 2. Installed plugins
-		try {
-			const pluginsDir = path.join(home, '.copilot', 'installed-plugins');
-			if (fs.existsSync(pluginsDir)) {
-				for (const marketplace of fs.readdirSync(pluginsDir)) {
-					const mDir = path.join(pluginsDir, marketplace);
-					if (!fs.statSync(mDir).isDirectory()) continue;
-					for (const plugin of fs.readdirSync(mDir)) {
-						const mcpFile = path.join(mDir, plugin, '.mcp.json');
-						try {
-							if (fs.existsSync(mcpFile)) {
-								const config = JSON.parse(fs.readFileSync(mcpFile, 'utf8'));
-								if (config.mcpServers) Object.assign(servers, config.mcpServers);
-							}
-						} catch { /* ignore individual plugin errors */ }
-					}
-				}
 			}
 		} catch { /* ignore */ }
 		if (Object.keys(servers).length > 0) {

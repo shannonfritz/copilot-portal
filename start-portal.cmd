@@ -59,32 +59,33 @@ echo       These packages will be installed (from package.json):
 node -e "var d=require('./package.json').dependencies||{};Object.keys(d).forEach(function(k){console.log('        - '+k+' '+d[k])})" 2>nul
 echo.
 echo       Installing npm packages (this can take a minute)...
-:: We try up to three registries in order, showing a live heartbeat so the window
+:: We try up to two registries in order, showing a live heartbeat so the window
 :: never looks frozen, and hiding npm's own (sometimes alarming) transient output
 :: unless every registry fails:
 ::   1. Whatever this device is configured to use (the happy path).
-::   2. Public npmjs - works for most users; blocked on some managed devices.
-::   3. The Microsoft-approved feed (packagefeedproxy) - the corporate safety
+::   2. The Microsoft-approved feed (packagefeedproxy) - the corporate safety
 ::      net for devices where public npm is blocked (e.g. the "[TE] NPM URL
 ::      Block" / Tech Eviction policy on Microsoft-managed machines).
-:: Corporate npm mirrors can also lag npmjs and 404 the newest @github/copilot,
-:: which the chain likewise rides through. RC=1 means that attempt succeeded.
+:: We never explicitly retry public npmjs: on managed devices every attempt is
+:: blocked and raises a Windows Security notification. RC=1 means that attempt succeeded.
 :: --fetch-retries=0: give each registry ONE shot (no retry + 10s backoff, which was
-:: the main reason a dead/blocked registry took ~2min to give up). The 3-registry chain
-:: below is our resilience layer, so per-attempt retries just slow down the fallback.
+:: the main reason a dead/blocked registry took ~2min to give up).
 set "NPM_FLAGS=--no-fund --no-audit --fetch-retries=0 --fetch-timeout=60000"
+:: npm 12 defaults allow-remote to none, refusing tarballs an approved proxy serves
+:: from another host (EALLOWREMOTE). Re-allow them for Portal's install only.
+set "NPM_ALLOW_REMOTE="
+for /f "usebackq delims=" %%a in (`npm config get allow-remote 2^>nul`) do set "NPM_ALLOW_REMOTE=%%a"
+if /I "!NPM_ALLOW_REMOTE!"=="none" set "NPM_FLAGS=!NPM_FLAGS! --allow-remote=all"
+if /I "!NPM_ALLOW_REMOTE!"=="root" set "NPM_FLAGS=!NPM_FLAGS! --allow-remote=all"
 set "WONREG="
 
 call :npm_attempt "" "configured registry"
 if "!RC!"=="1" goto :deps_ok
-echo       Configured registry didn't work - trying public npmjs...
-call :npm_attempt "https://registry.npmjs.org/" "public npmjs"
-if "!RC!"=="1" ( set "WONREG=https://registry.npmjs.org/" & goto :deps_ok )
-echo       Public npm unavailable - trying the Microsoft-approved feed...
+echo       Configured registry didn't work - trying the Microsoft-approved feed...
 call :npm_attempt "https://packagefeedproxy.microsoft.io/npm/" "Microsoft feed"
 if "!RC!"=="1" ( set "WONREG=https://packagefeedproxy.microsoft.io/npm/" & goto :deps_ok )
 
-:: All three failed - show the real npm error, then plain-English guidance.
+:: Both failed - show the real npm error, then plain-English guidance.
 echo.
 echo  ERROR: Couldn't install npm packages from any registry.
 if defined LASTLOG if exist "!LASTLOG!" (
@@ -109,12 +110,10 @@ title Copilot Portal
 if defined LASTLOG if exist "!LASTLOG!" del "!LASTLOG!" >nul 2>&1
 :: If the MICROSOFT-APPROVED feed was the one that worked, pin it in a Portal-scoped
 :: local .npmrc so future launches/updates go straight to the feed that's reachable on
-:: this managed device. We deliberately DO NOT pin public npmjs: on managed devices it is
-:: blocked, and a "win" there is almost always just npm's local cache - pinning it would
-:: guarantee future failures and override the device's approved registry. If the configured
-:: registry worked (WONREG empty) or public npmjs won, we leave npm untouched so the
-:: launcher/updater re-resolves the newest allowed version each run. This .npmrc is written
-:: in the install folder only and never touches the user's GLOBAL npm config.
+:: this managed device. If the configured registry worked (WONREG empty) we leave npm
+:: untouched so the launcher/updater re-resolves the newest allowed version each run.
+:: This .npmrc is written in the install folder only and never touches the user's
+:: GLOBAL npm config.
 if /I "!WONREG!"=="https://packagefeedproxy.microsoft.io/npm/" (
     >".npmrc" echo registry=!WONREG!
     echo       Pinned Portal to the Microsoft-approved feed !WONREG!

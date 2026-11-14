@@ -27,7 +27,13 @@ if [ ! -d node_modules ] || { [ -n "$PKG_VER" ] && [ "$DEP_VER" != "$PKG_VER" ];
         echo "  First-time setup — installing dependencies..."
     fi
     echo
-    npm install --no-fund --no-audit
+    # npm 12 defaults allow-remote to none, refusing tarballs an approved proxy
+    # serves from another host (EALLOWREMOTE). Re-allow them for this install only.
+    NPM_ALLOW_REMOTE=""
+    case "$(npm config get allow-remote 2>/dev/null || true)" in
+        none|root) NPM_ALLOW_REMOTE="--allow-remote=all" ;;
+    esac
+    npm install --no-fund --no-audit $NPM_ALLOW_REMOTE
     if [ -n "$PKG_VER" ]; then
         printf '%s' "$PKG_VER" > node_modules/.portal-deps-version
     fi

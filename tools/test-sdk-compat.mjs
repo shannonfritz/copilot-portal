@@ -296,6 +296,29 @@ function handle(result = {}) {
 		{ type: 'assistant.message', data: { content: 'Legacy, no model' } },
 	], undefined, false);
 	assert.deepEqual(history.filter(e => e.type === 'idle').map(e => e.model), ['gpt-6-astra', 'claude-opus-5.5', undefined]);
+	events.length = 0;
+	h.onAssistantMessage({ content: '', reasoningText: 'Scan found customer names', toolRequests: [{ name: 'ask_user', toolCallId: 'q1' }] });
+	assert.equal(events.find(e => e.type === 'message_end').reasoning, 'Scan found customer names', 'Recorded reasoning must reach the client even when none streamed');
+	const askHistory = SessionHandle.buildHistoryEvents([
+		{ type: 'user.message', data: { content: 'Check before push?' } },
+		{ type: 'assistant.message', data: { content: 'Running checks.', reasoningText: 'Plan the scan', toolRequests: [{ name: 'powershell', toolCallId: 't1' }] } },
+		{ type: 'tool.execution_start', data: { toolName: 'powershell', toolCallId: 't1', arguments: { command: 'scan' } } },
+		{ type: 'tool.execution_complete', data: { toolCallId: 't1', success: true, result: { content: 'names found' } } },
+		{ type: 'assistant.message', data: { content: '', reasoningText: 'Scan found customer names', toolRequests: [{ name: 'ask_user', toolCallId: 'q1' }] } },
+		{ type: 'tool.execution_start', data: { toolName: 'ask_user', toolCallId: 'q1', arguments: { question: 'Push as-is?', choices: ['Yes', 'No'] } } },
+		{ type: 'tool.execution_complete', data: { toolCallId: 'q1', success: true, result: { content: 'User selected: Yes' } } },
+	], undefined, false);
+	const idles = askHistory.filter(e => e.type === 'idle');
+	assert.equal(idles[0].reasoning, 'Plan the scan');
+	const contextIndex = askHistory.findIndex(e => e.type === 'idle' && e.reasoning === 'Scan found customer names');
+	const questionIndex = askHistory.findIndex(e => e.type === 'delta' && e.content === 'Push as-is?');
+	assert.ok(contextIndex >= 0 && askHistory[contextIndex - 1]?.type !== 'delta', 'Reasoning before a text-less question survives reload as its own row');
+	assert.ok(questionIndex > contextIndex, 'The question follows the reasoning that explains it');
+	assert.equal(askHistory.filter(e => e.reasoning === 'Scan found customer names').length, 1, 'Reasoning is not duplicated');
+	assert.equal(SessionHandle.buildHistoryEvents([
+		{ type: 'user.message', data: { content: 'Hi' } },
+		{ type: 'assistant.message', data: { content: '', toolRequests: [{ name: 'ask_user', toolCallId: 'q2' }] } },
+	], undefined, false).filter(e => e.type === 'idle').length, 0, 'Text-less messages without reasoning still emit nothing');
 }
 
 {
@@ -486,6 +509,49 @@ function handle(result = {}) {
 	assert.equal(calls.length, 0);
 }
 
+{
+	const source = await readFile(new URL('../src/session.ts', import.meta.url), 'utf8');
+	const ast = ts.createSourceFile('session.ts', source, ts.ScriptTarget.Latest, true);
+	const pool = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionPool');
+	const loader = pool.members.find(node => node.name?.getText(ast) === 'loadMcpServers');
+	assert.ok(loader);
+	const code = await transform(`class Loader { log() {} ${loader.getText(ast)} }\nreturn new Loader().loadMcpServers();`, { loader: 'ts' });
+	const path = createRequire(import.meta.url)('node:path');
+	const home = path.resolve(root, 'test-home');
+	const userPath = path.join(home, '.copilot', 'mcp-config.json');
+	const userServers = { workiq: { command: 'workiq' }, 'microsoft-learn': { type: 'http', url: 'https://example.com/mcp' } };
+	const reads = [];
+	const fs = {
+		existsSync(file) { reads.push(file); return true; },
+		readFileSync(file) { assert.equal(file, userPath); return JSON.stringify({ mcpServers: userServers }); },
+		readdirSync() { assert.fail('Plugin manifests must be left to native discovery'); },
+	};
+	assert.deepEqual(new Function('fs', 'os', 'path', code.code)(fs, { homedir: () => home }, path), userServers);
+	assert.deepEqual(reads, [userPath]);
+}
+
+{
+	for (const file of ['src/updater.ts', 'src/launcher.ts', 'start-portal.cmd', 'start-portal.sh']) {
+		const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+		assert.doesNotMatch(source, /registry\.npmjs\.org/, `${file} must not fall back to public npm`);
+	}
+	const npmConfigCode = await transform(await readFile(new URL('../src/npm-config.ts', import.meta.url), 'utf8'), { loader: 'ts', format: 'cjs' });
+	const npmFlag = setting => {
+		const mod = { exports: {} };
+		const require = id => {
+			assert.equal(id, 'node:child_process');
+			return { execSync: command => { assert.equal(command, 'npm config get allow-remote'); if (setting instanceof Error) throw setting; return Buffer.from(`${setting}\n`); } };
+		};
+		new Function('require', 'module', 'exports', npmConfigCode.code)(require, mod, mod.exports);
+		return mod.exports.npmAllowRemoteFlag();
+	};
+	assert.equal(npmFlag('none'), ' --allow-remote=all');
+	assert.equal(npmFlag('root'), ' --allow-remote=all');
+	assert.equal(npmFlag('all'), '');
+	assert.equal(npmFlag('undefined'), '', 'Older npm without the setting gets no unknown flag');
+	assert.equal(npmFlag(new Error('npm missing')), '');
+}
+
 async function resumeCase(shared, error) {
 	const p = Object.create(SessionPool.prototype);
 	const calls = [];
@@ -516,6 +582,7 @@ for (const shared of [true, false]) {
 	assert.equal(calls.length, 1);
 	assert.equal(calls[0].allowTranscriptRecovery, true);
 	assert.equal(calls[0].continuePendingWork, false);
+	assert.equal(calls[0].enableConfigDiscovery, true);
 	assert.equal((await resumeCase(shared, new Error('connection closed'))).length, 1);
 }
 assert.equal((await resumeCase(true, new Error('tool_use missing tool_result'))).length, 1);

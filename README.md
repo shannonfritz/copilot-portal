@@ -14,7 +14,7 @@ A mobile-friendly web portal for GitHub Copilot CLI sessions. Start the server o
 - **Themes** — per-session color themes with randomizer
 - **Mobile-first** — responsive design, PWA support, touch-friendly
 - **Multi-device** — use the same session from PC and phone simultaneously
-- **In-portal updates** — check for and apply CLI/SDK updates without leaving the browser
+- **In-portal updates** — check for and apply CLI/SDK updates without leaving the browser. Updates use only npm's configured registry (never a public-npm fallback), and Portal's own installs allow registry downloads served from another host when npm 12's `allow-remote` default would block an approved proxy
 - **Remote access** — DevTunnel integration for HTTPS access from anywhere
 - **Run in a container** — optional headless/NAS deployment via a published Docker image (TrueNAS SCALE, Synology, any Docker host)
 
@@ -76,11 +76,17 @@ persist in the `copilot-home` volume across image updates. See
 **[docs/DOCKER.md](docs/DOCKER.md)** for the full guide — volumes, authentication,
 the TrueNAS Custom App walkthrough, sharing `/work` over SMB, and updates.
 
+## MCP servers
+
+Marketplace MCP plugins are loaded by the CLI's native configuration discovery, which resolves plugin-relative paths and respects plugin configuration. Portal retains user MCP configurations from `~/.copilot/mcp-config.json` but does not inject raw plugin manifests as session overrides. After updating Portal, reopen affected sessions so the corrected configuration can take effect.
+
 ## Model settings
 
-The current compatibility baseline is Copilot SDK 1.0.22 with CLI 1.0.98. The dependency lockfile pins this pair for container builds; an already-running external CLI must be updated and restarted separately.
+The current compatibility baseline is Copilot SDK 1.0.32 with CLI 1.0.110. The dependency lockfile pins this pair for container builds; an already-running external CLI must be updated and restarted separately.
 
 Message timestamps use local date and time (`YYYY-Mmm-dd` followed by your locale's time format). Assistant responses also show the producing model identifier when the CLI records it on that message, including in history and synchronized replies. Missing model attribution is omitted rather than inferred from the session's current selection or Auto setting.
+
+Model reasoning appears in a collapsible Thought. It streams live when the model sends it incrementally, then is replaced by the complete reasoning the CLI records, so it is never duplicated. Recorded reasoning is also restored when a session is reloaded. Reasoning from a step with no visible text, such as right before an `ask_user` question, is shown as its own row above the question.
 
 The model settings row has three independent pickers on one line: `Model ▾ · Effort ▾ · Context ▾`. The model name truncates first on narrow screens. Each picker opens its own menu; selecting an option closes it. Context choices show the runtime catalog's tier-specific window sizes, including input and output capacity (for example, `328K` and `1.1M`), rather than just Standard and Long. When a tier's total size is not advertised, its menu says so; the row can still show the live session's measured input allowance, explicitly labelled `input`. The usage bar above the row measures input allowance, not the combined input/output window.
 

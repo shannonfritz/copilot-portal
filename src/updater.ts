@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec, execSync } from 'node:child_process';
+import { npmAllowRemoteFlag } from './npm-config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.join(__dirname, '..');
@@ -38,20 +39,15 @@ export interface UpdateStatus {
 /** Packages to monitor for updates */
 const TRACKED_PACKAGES = ['@github/copilot-sdk'] as const;
 
-/**
- * Public npm registry — used as a FALLBACK only.
- *
- * We prefer npm's CONFIGURED registry (see fetchLatestVersion) and fall back to
- * this public host only if the configured one can't resolve. Microsoft-managed
- * devices block the public npm hosts ("[TE] NPM URL Block" / Tech Eviction)
- * while routing npm at an approved, reachable feed
- * (`packagefeedproxy.microsoft.io`). Forcing this host there hung each check
- * ~72s AND fired a Windows Security toast on every check — so it must never be
- * the forced primary. The prerelease guard in computeHasUpdate() keeps a mirror's
- * occasional prerelease `latest` (e.g. 1.0.7-preview.0) from being offered onto a
- * stable install.
+/*
+ * Registry policy: checks and installs use ONLY npm's configured registry.
+ * Microsoft-managed devices block the public npm hosts ("[TE] NPM URL Block" /
+ * Tech Eviction) and route npm through an approved feed
+ * (`packagefeedproxy.microsoft.io`). Any request to the public host there hangs
+ * and fires a Windows Security toast, so Portal never falls back to it. The
+ * prerelease guard in computeHasUpdate() keeps a mirror's occasional prerelease
+ * `latest` (e.g. 1.0.7-preview.0) from being offered onto a stable install.
  */
-const PUBLIC_NPM_REGISTRY = 'https://registry.npmjs.org';
 
 /** npm flags that fail fast on a blocked/unreachable registry. npm's default
  *  fetch-timeout is ~5min and it retries, which on a blocked host stacked into a
@@ -165,7 +161,7 @@ export class UpdateChecker {
 		this.error = null;
 		try {
 			const configuredReg = getConfiguredRegistry();
-			this.log(`[Update] Checking for updates via ${configuredReg ?? 'the configured npm registry'} (public npm registry as fallback)...`);
+			this.log(`[Update] Checking for updates via ${configuredReg ?? 'the configured npm registry'}...`);
 			const results: PackageUpdate[] = [];
 			for (const name of TRACKED_PACKAGES) {
 				const installed = getInstalledVersion(name);
@@ -325,11 +321,15 @@ export class UpdateChecker {
 	 *  otherwise surface the raw error. Sets this.error + logs. */
 	private handleApplyError(e: unknown): void {
 		const raw = String(e);
-		if (/ETARGET|E404|No matching version|could not be found/i.test(raw)) {
-			// A version we offered was pulled from npm between our pre-flight re-check and
-			// the install (a yanked release). The installed version is untouched; the next
-			// check re-resolves against npm's current `latest`.
-			this.error = 'Update target is no longer available on npm (it may have been unpublished). Your installed version is unchanged — this usually clears on the next check.';
+		if (/EALLOWREMOTE/i.test(raw)) {
+			this.error = 'npm refused to download packages from the configured registry\'s download host (npm allow-remote policy). Your installed version is unchanged.';
+			this.log(`[Update] Apply failed: ${this.error}`);
+			this.log(`[Update] (npm detail: ${raw.split('\n').find(l => /npm error/i.test(l))?.trim() ?? raw.split('\n')[0]})`);
+		} else if (/ETARGET|E404|No matching version|could not be found/i.test(raw)) {
+			// The configured registry no longer serves a version we offered (a yanked
+			// release or a lagging mirror). The installed version is untouched; the next
+			// check re-resolves against the registry's current `latest`.
+			this.error = 'Update target is not available from the configured npm registry. Your installed version is unchanged — this usually clears on the next check.';
 			this.log(`[Update] Apply skipped: ${this.error}`);
 			this.log(`[Update] (npm detail: ${raw.split('\n').find(l => /npm error/i.test(l))?.trim() ?? raw.split('\n')[0]})`);
 		} else {
@@ -533,33 +533,17 @@ function npmViewLatest(name: string, registry: string | undefined): Promise<stri
 }
 
 /**
- * Resolve a package's `latest` dist-tag.
- *
- * Registry strategy (managed-device aware): query npm's CONFIGURED registry
- * first, then fall back to public npmjs only if that fails. On Microsoft-managed
- * devices the public npm hosts are blocked ("[TE] NPM URL Block") while an
- * approved feed (`packagefeedproxy.microsoft.io`) is configured and reachable —
- * so forcing npmjs would hang ~72s per call AND trip a Windows Security toast on
- * every check. Preferring the configured registry avoids the block entirely; the
- * npmjs fallback keeps normal (non-managed) machines and mirror-outage cases
- * working. A prerelease guard in computeHasUpdate() prevents a feed's occasional
- * prerelease `latest` from being offered onto a stable install.
+ * Resolve a package's `latest` dist-tag from npm's configured registry only
+ * (see the registry policy above).
  *
  * (Copilot Portal itself is NOT resolved here — it has its own latest/rc release
  * channels via GitHub Releases; see fetchLatestRelease.)
  */
 async function fetchLatestVersion(name: string, log?: (msg: string) => void): Promise<string | null> {
-	const viaConfigured = await npmViewLatest(name, undefined)
+	const latest = await npmViewLatest(name, undefined)
 		.catch((e) => { log?.(`[Update] Configured registry could not resolve ${name}: ${(e as Error).message.split('\n')[0]}`); return null; });
-	if (viaConfigured) return viaConfigured;
-
-	log?.(`[Update] Falling back to the public npm registry for ${name}...`);
-	const viaPublic = await npmViewLatest(name, PUBLIC_NPM_REGISTRY)
-		.catch((e) => { log?.(`[Update] Public npm registry could not resolve ${name}: ${(e as Error).message.split('\n')[0]}`); return null; });
-	if (viaPublic) return viaPublic;
-
-	log?.(`[Update] Could not reach any npm registry for ${name}. This is expected on networks that block the public npm registry (e.g. managed devices); the update check was skipped and nothing was changed.`);
-	return null;
+	if (!latest) log?.(`[Update] Could not resolve ${name} from the configured npm registry; the update check was skipped and nothing was changed.`);
+	return latest;
 }
 
 /** Parse a semver string into its numeric core and pre-release identifiers. */
@@ -615,18 +599,13 @@ function isNewer(a: string, b: string): boolean {
 	return comparePrerelease(pa.pre, pb.pre) > 0;
 }
 
-/** Install via the configured registry first, falling back to public npmjs.
- *  Same managed-device rationale as fetchLatestVersion: never force the blocked
- *  public host as the primary. `args` is the install target(s) (e.g. `pkg@1.2.3`)
- *  or '' to reinstall from the lockfile. */
+/** Install from the configured registry only (see the registry policy above).
+ *  `args` is the install target(s) (e.g. `pkg@1.2.3`) or '' to reinstall from
+ *  the lockfile. */
 async function runNpmInstall(args: string, log?: (msg: string) => void): Promise<void> {
-	const base = `npm install ${NPM_INSTALL_FLAGS}`;
-	try {
-		await runCommand(`${base} ${args}`.trim(), PROJECT_ROOT);
-	} catch (e) {
-		log?.(`[Update] Install via the configured registry failed; retrying against the public npm registry... (${(e as Error).message.split('\n')[0]})`);
-		await runCommand(`${base} --registry=${PUBLIC_NPM_REGISTRY} ${args}`.trim(), PROJECT_ROOT);
-	}
+	const allowRemote = npmAllowRemoteFlag();
+	if (allowRemote) log?.('[Update] npm restricts registry downloads from other hosts; allowing them for this install');
+	await runCommand(`npm install ${NPM_INSTALL_FLAGS}${allowRemote} ${args}`.trim(), PROJECT_ROOT);
 }
 
 /** Run a shell command and return stdout. Rejects on non-zero exit. */
