@@ -2850,7 +2850,7 @@ export class SessionPool {
 	 *  preventing any drift between the new-session prompt and real folders. */
 	get workspaceRootDir(): string { return this.workspaceRoot; }
 	/** True when connected to an external CLI server (--ui-server mode) */
-	readonly shared: boolean;
+	shared: boolean;
 	private cliUrl?: string;
 
 	constructor(log: (msg: string) => void, rulesStore: RulesStore, workspaceRoot: string, cliUrl?: string) {
@@ -2882,6 +2882,20 @@ export class SessionPool {
 				break;
 			} catch (e: unknown) {
 				const msg = e instanceof Error ? e.message : String(e);
+				if (this.shared && /protocol version mismatch/i.test(msg)) {
+					// The CLI server on the shared port speaks a different protocol than this SDK —
+					// typically one an older Portal's launcher left running across an update into a
+					// new SDK major version. Retrying can't fix it, so run our own runtime instead.
+					// Sessions work normally; they just aren't shared with that server until Portal
+					// is next started with a launcher that replaces it.
+					this.log(`[Pool] CLI server at ${this.cliUrl} is incompatible (${msg}) — using Portal's own runtime instead (standalone mode). Quit and start Portal again to share sessions.`);
+					try { await this.client.stop(); } catch { /* never connected */ }
+					this.shared = false;
+					this.cliUrl = undefined;
+					this.client = createClient(undefined, this.log);
+					attempt = 0;
+					continue;
+				}
 				if (/auth|token|login|credential|unauthorized/i.test(msg)) {
 					// Surface as a typed, non-fatal auth error — the server shows a
 					// sign-in screen instead of letting the process crash-loop.
