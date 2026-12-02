@@ -34,15 +34,15 @@ if (watch) {
 } else {
 	Promise.all([
 		esbuild.build(options),
-		esbuild.build({
-			entryPoints: ['src/launcher.ts'],
+		...['launcher', 'supervisor'].map((name) => esbuild.build({
+			entryPoints: [`src/${name}.ts`],
 			bundle: true,
-			outfile: 'dist/launcher.js',
+			outfile: `dist/${name}.js`,
 			packages: 'external',
 			format: 'esm',
 			platform: 'node',
 			target: 'node22',
 			minify: production,
-		}),
+		})),
 	]).catch(() => process.exit(1));
 }
