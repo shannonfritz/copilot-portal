@@ -13,6 +13,9 @@ All notable changes to Copilot Portal are documented here.
 - **Install fix-up** — the post-install patch now matches the SDK's `vscode-jsonrpc` version instead of always adding `.js`, which broke SDK 2.
 - **Baseline** — Copilot SDK 2.0.3 with its bundled CLI 1.0.116; the container's standalone CLI is pinned to match.
 
+### 🐳 Container
+- **Smoke-tested images** — the release pipeline starts each new image and checks that Portal answers, the bundled runtime launches at the expected CLI version, and the standalone CLI matches before the image is pushed.
+
 ## v0.8.7 — Matched Copilot runtime, model controls, tunnel resilience
 
 ### 🔗 Copilot runtime and SDK

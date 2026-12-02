@@ -154,9 +154,55 @@ jobs:
           echo "cli=$CLI" >> "$GITHUB_OUTPUT"
           echo "sdk=$SDK" >> "$GITHUB_OUTPUT"
 
-      # 12. Build the amd64 image from the Dockerfile and push it to GHCR.
+      # 12. Build the amd64 image locally (not pushed yet) so it can be smoke-tested.
       #     gha cache speeds up repeated rc iterations.
-      - name: Build & push image
+      - name: Build image
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf  # v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: copilot-portal:smoke
+          build-args: |
+            PORTAL_VERSION=${{ steps.ver.outputs.version }}
+            CLI_VERSION=${{ steps.deps.outputs.cli }}
+            SDK_VERSION=${{ steps.deps.outputs.sdk }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 13. Smoke test: start the image with no credentials and confirm it actually
+      #     comes up — the portal answers /healthz with this version, the bundled Linux
+      #     runtime launches at the expected CLI version and Portal connects to it
+      #     (reported as needs-auth, since CI has no Copilot account), and the standalone
+      #     CLI matches. Catches "builds but won't start" before anything is pushed.
+      - name: Smoke test image
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          CLI: ${{ steps.deps.outputs.cli }}
+        run: |
+          set -u
+          docker run -d --name portal-smoke -p 3847:3847 copilot-portal:smoke >/dev/null
+          fail() { echo "SMOKE FAIL: $1"; echo "----- container logs -----"; docker logs portal-smoke 2>&1 | tail -n 100; exit 1; }
+          STATE=""
+          for i in $(seq 1 60); do
+            BODY=$(curl -fsS http://localhost:3847/healthz 2>/dev/null || true)
+            STATE=$(echo "$BODY" | jq -r '.cli // empty' 2>/dev/null || true)
+            if [ "$STATE" = "needs-auth" ] || [ "$STATE" = "ready" ] || [ "$STATE" = "error" ]; then break; fi
+            [ "$(docker inspect -f '{{.State.Running}}' portal-smoke)" = "true" ] || fail "container exited"
+            sleep 3
+          done
+          echo "healthz: $BODY"
+          [ "$(echo "$BODY" | jq -r .version)" = "$VERSION" ] || fail "healthz version is not $VERSION"
+          [ "$STATE" = "needs-auth" ] || [ "$STATE" = "ready" ] || fail "runtime connection state is '${STATE:-none}'"
+          docker logs portal-smoke 2>&1 | grep -F "Started Copilot runtime ${CLI} " || fail "bundled runtime ${CLI} did not start"
+          OUT=$(docker run --rm --entrypoint /opt/copilot-cli/node_modules/.bin/copilot copilot-portal:smoke --version 2>&1 || true)
+          echo "standalone CLI: $OUT"
+          echo "$OUT" | grep -qF "$CLI" || fail "standalone CLI is not ${CLI}"
+          docker rm -f portal-smoke >/dev/null
+          echo "Smoke test passed"
+
+      # 14. Push the tested image to GHCR (same inputs, so it's served from cache).
+      - name: Push image
         uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf  # v7
         with:
           context: .
@@ -171,7 +217,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # 12. Publish the GitHub Release: attach the zip, use the CHANGELOG notes,
+      # 15. Publish the GitHub Release: attach the zip, use the CHANGELOG notes,
       #     and flag it pre-release for -rc tags.
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b  # v3
