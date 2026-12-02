@@ -14,6 +14,9 @@ All notable changes to Copilot Portal are documented here.
 - **Install fix-up** — the post-install patch now matches the SDK's `vscode-jsonrpc` version instead of always adding `.js`, which broke SDK 2.
 - **Baseline** — Copilot SDK 2.0.3 with its bundled CLI 1.0.116; the container's standalone CLI is pinned to match.
 
+### 🔄 Updates and restarts
+- **Self-reloading launcher** — the launcher is now a small bootstrapper that reloads Portal's startup logic from disk on every restart, so an update's restart is handled by the newly installed version: dependencies refresh and a mismatched CLI server is replaced without starting Portal again by hand.
+
 ### 🐳 Container
 - **Smoke-tested images** — the release pipeline starts each new image and checks that Portal answers, the bundled runtime launches at the expected CLI version, and the standalone CLI matches before the image is pushed.
 
@@ -69,6 +72,9 @@ All notable changes to Copilot Portal are documented here.
 - **devtunnel upgrades** — when the service rejects an outdated devtunnel, Portal offers `[y] Upgrade now` (winget, brew, or direct download) and restarts the tunnel.
 - **Auto-start recovery and status dot** — saved tunnels retry after startup failures; a third status dot shows stopped, starting, running, retrying, or needs-attention, with details on hover.
 - **Fewer duplicate tabs** — auto-launch waits for existing Portal tabs to reconnect before opening a new one.
+
+### 🔄 Updates and restarts
+- **Self-reloading launcher** — the launcher is now a small bootstrapper that reloads Portal's startup logic from disk on every restart, so an update's restart is handled by the newly installed version: dependencies refresh and a mismatched CLI server is replaced without starting Portal again by hand.
 
 ### 🐳 Container
 - **Matched CLI for sign-in** — the image installs the standalone Copilot CLI pinned to the SDK's runtime version, for web sign-in and TUI mode.
