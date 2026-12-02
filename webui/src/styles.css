@@ -236,6 +236,23 @@ body,
 	background: var(--scrollbar);
 }
 
+/* ask_user card: scrollbar stays visible whenever the card is cut off, so it's
+   obvious there's more question or choices to read. */
+.ask-scroll {
+	scrollbar-width: thin;
+	scrollbar-color: var(--primary) transparent;
+}
+.ask-scroll::-webkit-scrollbar {
+	width: 6px;
+}
+.ask-scroll::-webkit-scrollbar-track {
+	background: transparent;
+}
+.ask-scroll::-webkit-scrollbar-thumb {
+	background: var(--primary);
+	border-radius: 3px;
+}
+
 /* Visible scrollbar for code blocks on desktop */
 .code-scroll {
 	overflow-x: auto;

@@ -17,6 +17,9 @@ All notable changes to Copilot Portal are documented here.
 ### 🔄 Updates and restarts
 - **Self-reloading launcher** — the launcher is now a small bootstrapper that reloads Portal's startup logic from disk on every restart, so an update's restart is handled by the newly installed version: dependencies refresh and a mismatched CLI server is replaced without starting Portal again by hand.
 
+### 💬 Chat
+- **Long questions stay usable** — the `ask_user` card fits its content up to half the screen, scrolls its question and choices together with an always-visible scrollbar, and has a grip on its top edge to resize it (double-click to fit).
+
 ### 🐳 Container
 - **Smoke-tested images** — the release pipeline starts each new image and checks that Portal answers, the bundled runtime launches at the expected CLI version, and the standalone CLI matches before the image is pushed.
 
@@ -75,6 +78,9 @@ All notable changes to Copilot Portal are documented here.
 
 ### 🔄 Updates and restarts
 - **Self-reloading launcher** — the launcher is now a small bootstrapper that reloads Portal's startup logic from disk on every restart, so an update's restart is handled by the newly installed version: dependencies refresh and a mismatched CLI server is replaced without starting Portal again by hand.
+
+### 💬 Chat
+- **Long questions stay usable** — the `ask_user` card fits its content up to half the screen, scrolls its question and choices together with an always-visible scrollbar, and has a grip on its top edge to resize it (double-click to fit).
 
 ### 🐳 Container
 - **Matched CLI for sign-in** — the image installs the standalone Copilot CLI pinned to the SDK's runtime version, for web sign-in and TUI mode.

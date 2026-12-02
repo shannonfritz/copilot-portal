@@ -2101,6 +2101,33 @@ export default function App() {
 	const activeSessionIdRef = useRef<string | null>(new URLSearchParams(window.location.search).get('session'));
 	const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
 	const [pendingInput, setPendingInput] = useState<InputRequest | null>(null);
+	// User-dragged max height (px) for the ask_user card's scroll area; null = fit to content (capped).
+	const [questionHeight, setQuestionHeight] = useState<number | null>(null);
+	useEffect(() => { setQuestionHeight(null); }, [pendingInput?.requestId]);
+	const questionRef = useRef<HTMLDivElement>(null);
+	const startQuestionResize = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+		const el = questionRef.current;
+		if (!el) return;
+		e.preventDefault();
+		const grip = e.currentTarget;
+		grip.setPointerCapture(e.pointerId);
+		const startY = e.clientY;
+		const startH = el.getBoundingClientRect().height;
+		const move = (ev: PointerEvent) => {
+			// Dragging the top edge down shrinks the card; up grows it (up to its content).
+			const want = startH - (ev.clientY - startY);
+			setQuestionHeight(Math.round(Math.min(el.scrollHeight, window.innerHeight * 0.8, Math.max(48, want))));
+		};
+		const end = () => {
+			grip.removeEventListener('pointermove', move);
+			grip.removeEventListener('pointerup', end);
+			grip.removeEventListener('pointercancel', end);
+		};
+		grip.addEventListener('pointermove', move);
+		grip.addEventListener('pointerup', end);
+		grip.addEventListener('pointercancel', end);
+	}, []);
+	const resetQuestionHeight = useCallback(() => setQuestionHeight(null), []);
 	const answeredInputsRef = useRef<Set<string>>(new Set()); // ask_user requestIds this client answered locally
 	const [rules, setRules] = useState<ApprovalRule[]>([]);
 	const [approveAll, setApproveAll] = useState(false);
@@ -6504,7 +6531,7 @@ export default function App() {
 
 				{/* Pinned interaction zone — approval & input cards sit above the input bar */}
 				{(pendingApproval || pendingInput || cliApprovalInfo || cliInputInfo) && (
-					<div className="chat-scroll border-t px-4 pt-3 pb-1" style={{ borderColor: 'var(--border)', background: 'var(--surface)', maxHeight: '70vh', overflowY: 'auto' }}>
+					<div className="chat-scroll border-t px-4 pt-3 pb-1" style={{ borderColor: 'var(--border)', background: 'var(--surface)', maxHeight: '70dvh', overflowY: 'auto' }}>
 
 						{cliApprovalInfo && (
 							<div className="mb-2 rounded-xl border p-3" style={{ borderColor: 'var(--text-muted)', background: 'var(--muted-tint)' }}>
@@ -6554,7 +6581,23 @@ export default function App() {
 							</div>
 						)}
 						{pendingInput && (
-							<div className="mb-2 rounded-xl border p-3" style={{ borderColor: 'var(--primary)', background: 'var(--primary-tint)' }}>
+							<div className="relative mb-2 rounded-xl border p-3 pt-4" style={{ borderColor: 'var(--primary)', background: 'var(--primary-tint)' }}>
+								<div
+									className="absolute inset-x-0 top-0 flex h-4 cursor-ns-resize items-center justify-center"
+									style={{ touchAction: 'none' }}
+									onPointerDown={startQuestionResize}
+									onDoubleClick={resetQuestionHeight}
+									title="Drag to resize · double-click to fit"
+									role="separator"
+									aria-orientation="horizontal"
+								>
+									<div className="h-1 w-10 rounded-full" style={{ background: 'var(--primary)', opacity: 0.45 }} />
+								</div>
+								<div
+									ref={questionRef}
+									className="ask-scroll overflow-y-auto pr-1"
+									style={{ maxHeight: questionHeight ?? '55dvh', overscrollBehavior: 'contain' }}
+								>
 								<div className="mb-2 text-sm"><AssistantMarkdown content={pendingInput.question} /></div>
 								{pendingInput.choices && pendingInput.choices.length > 0 && (
 									<div className="flex flex-col gap-1.5">
@@ -6591,6 +6634,7 @@ export default function App() {
 										))}
 									</div>
 								)}
+								</div>
 								{pureChoiceMode && (
 									<button
 										className="mt-2 flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
