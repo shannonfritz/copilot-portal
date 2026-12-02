@@ -2,8 +2,10 @@
  * Launcher with CLI server management and restart support.
  *
  * Default (connected mode):
- *   1. Check if CLI server is already listening on port 3848
- *   2. If not, launch `copilot --server --port 3848` as a background process
+ *   1. Check if a CLI server is already listening on port 3848; attach only if its
+ *      runtime is compatible with this SDK (see verifyExistingCliServer)
+ *   2. If not, launch the SDK's bundled Copilot runtime headless on port 3848
+ *      (never whichever `copilot` happens to be on PATH — see cli-runtime.ts)
  *   3. Wait for port 3848 to accept connections
  *   4. Start portal server with --cli-url localhost:3848
  *
@@ -13,12 +15,13 @@
  * Restart support:
  *   Exit code 75 triggers a relaunch of the portal server.
  */
-import { spawn, spawnSync, exec, execSync } from 'node:child_process';
+import { spawn, execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cliNodeOptions, cliSpawnEnv, cliHeapMb, containerMemoryLimitMb } from './cli-env.js';
+import { cliHeapMb, containerMemoryLimitMb } from './cli-env.js';
+import { describeCliRuntime, installedSdkPackage, isPortalPath, listeningPids, probeCliServer, processPath, runtimeInstallProblems, startCliServer, stopListeners } from './cli-runtime.js';
 import { npmAllowRemoteFlag } from './npm-config.js';
 
 function log(msg: string): void {
@@ -110,6 +113,17 @@ function runNpmInstallForLauncher(): void {
 	// Configured registry only: managed devices block public npm and toast on every attempt.
 	const flags = `--no-fund --no-audit --fetch-retries=0 --fetch-timeout=60000${npmAllowRemoteFlag()}`;
 	execSync(`npm install ${flags}`, { cwd: PROJECT_ROOT, stdio: 'inherit', timeout: 10 * 60 * 1000 });
+	const problems = runtimeInstallProblems();
+	if (problems.length > 0) {
+		// npm can omit the per-platform package holding the runtime; reinstalling the SDK
+		// at its installed version restores it (and its lockfile entries).
+		log(`[Launcher] ${problems.join('; ')} — reinstalling`);
+		let spec = '';
+		const sdk = installedSdkPackage();
+		try { spec = `${sdk}@${JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'node_modules', ...sdk.split('/'), 'package.json'), 'utf8')).version}`; }
+		catch { /* reinstall from the lockfile */ }
+		execSync(`npm install ${flags} ${spec}`, { cwd: PROJECT_ROOT, stdio: 'inherit', timeout: 10 * 60 * 1000 });
+	}
 	const ver = packageVersion();
 	if (ver) {
 		fs.writeFileSync(DEPS_STAMP, ver);
@@ -164,41 +178,10 @@ async function waitForPort(port: number, timeoutMs: number): Promise<boolean> {
 	return false;
 }
 
-/** Launch the CLI as a headless JSON-RPC server. Returns true if launch was attempted. */
+/** Launch the bundled Copilot runtime as a headless JSON-RPC server. Returns true if launch was attempted. */
 function launchCli(port: number): boolean {
-	if (process.platform === 'win32') {
-		// Resolve full path to copilot.exe so Start-Process can find it
-		const which = spawnSync('where.exe', ['copilot.exe'], { stdio: 'pipe', windowsHide: true });
-		if (which.status !== 0) {
-			console.error(`[Launcher] copilot.exe not found on PATH.`);
-			console.error(`[Launcher] Install GitHub Copilot CLI: winget install GitHub.CopilotCLI`);
-			return false;
-		}
-		const copilotPath = which.stdout.toString().trim().split(/\r?\n/)[0];
-		// Raise the CLI's V8 heap so large-session resume doesn't OOM (see cli-env.ts).
-		// $env:NODE_OPTIONS is set inside the pwsh command so Start-Process's child
-		// inherits it (Start-Process doesn't take our exec env reliably otherwise).
-		exec(`pwsh -NoProfile -Command "$env:NODE_OPTIONS='${cliNodeOptions()}'; Start-Process -FilePath '${copilotPath}' -ArgumentList '--server','--port','${port}' -WindowStyle Hidden"`, { windowsHide: true },
-			(err) => {
-				if (err) {
-					console.error(`[Launcher] Failed to launch CLI: ${err.message}`);
-					cliLaunched = false;
-				}
-			});
-	} else {
-		const child = spawn('copilot', ['--server', '--port', String(port)], {
-			stdio: 'ignore',
-			detached: true,
-			env: cliSpawnEnv(),
-		});
-		child.on('error', (err) => {
-			console.error(`[Launcher] Failed to spawn copilot: ${err.message}`);
-			console.error(`[Launcher] Install GitHub Copilot CLI: https://docs.github.com/copilot/how-tos/copilot-cli`);
-			cliLaunched = false;
-		});
-		cliPid = child.pid ?? null;
-		child.unref();
-	}
+	const started = startCliServer(port, log);
+	if (!started) return false;
 	cliLaunched = true;
 	log(`[Launcher] CLI server started (heap ${cliHeapMb()}MB${containerMemoryLimitMb() !== null ? `, container limit ${containerMemoryLimitMb()}MB` : ''})`);
 	return true;
@@ -206,14 +189,10 @@ function launchCli(port: number): boolean {
 
 let cliLaunched = false;
 let cliStartVersion: string | null = null;
-let cliPid: number | null = null;
 
-/** Capture the current on-disk CLI version */
+/** Capture which runtime is installed now, so a later restart can tell whether it changed. */
 function captureCliVersion(): void {
-	try {
-		const pkgPath = path.join(__dirname, '..', 'node_modules', '@github', 'copilot', 'package.json');
-		cliStartVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version ?? null;
-	} catch { cliStartVersion = null; }
+	cliStartVersion = describeCliRuntime()?.key ?? null;
 }
 
 /** Stop the CLI server process if we launched it */
@@ -222,18 +201,40 @@ function stopCli(): void {
 	stopCliWatchdog();
 	cliLaunched = false;
 	log(`[Launcher] Stopping CLI server...`);
-	try {
-		if (process.platform === 'win32') {
-			// spawnSync so it works in 'exit' handler (synchronous only)
-			spawnSync('pwsh', ['-NoProfile', '-Command',
-				`Get-NetTCPConnection -LocalPort ${CLI_PORT} -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }`
-			], { stdio: 'ignore', windowsHide: true });
-		} else if (cliPid) {
-			// Kill the detached CLI we spawned (and its group) so it doesn't
-			// linger when the launcher shuts down (e.g. SIGTERM from `docker stop`).
-			try { process.kill(cliPid, 'SIGTERM'); } catch { /* already gone */ }
-		}
-	} catch { /* already dead */ }
+	// Stop whatever is actually listening rather than a remembered PID: the server's
+	// restart endpoint and the TUI switch relaunch the runtime from other processes, and
+	// Windows reuses PIDs. Synchronous so it works in the 'exit' handler.
+	stopListeners(CLI_PORT);
+}
+
+/**
+ * A server already on the CLI port may be a runtime that doesn't match this SDK
+ * (an older Portal's, or a user's own CLI). Attach only when compatible; replace
+ * it when Portal itself launched it from this installation.
+ */
+async function verifyExistingCliServer(): Promise<boolean> {
+	const expected = describeCliRuntime()?.version ?? null;
+	const probe = await probeCliServer(CLI_PORT);
+	if (probe.ok && (!expected || probe.version === expected)) {
+		log(`[Launcher] CLI server detected on port ${CLI_PORT} (CLI ${probe.version ?? 'unknown'})`);
+		return true;
+	}
+	const reason = probe.ok ? `it runs CLI ${probe.version ?? 'unknown'}, Portal expects ${expected}` : probe.error;
+	const owner = listeningPids(CLI_PORT).map(pid => processPath(pid)).find(Boolean) ?? null;
+	if (isPortalPath(owner)) {
+		log(`[Launcher] Replacing Portal's previous CLI server on port ${CLI_PORT} (${reason})`);
+		stopListeners(CLI_PORT);
+		for (let i = 0; i < 20 && await isPortListening(CLI_PORT); i++) await new Promise(r => setTimeout(r, 250));
+		return launchCli(CLI_PORT) && await waitForPort(CLI_PORT, 30000);
+	}
+	const who = owner ? ` (${owner})` : '';
+	if (!probe.ok) {
+		log(`[Launcher] The CLI server on port ${CLI_PORT}${who} isn't compatible with this Portal: ${reason}`);
+		log(`[Launcher] Not attaching to it — stop that process to share sessions with it. Using standalone mode.`);
+		return false;
+	}
+	log(`[Launcher] Attaching to an external CLI server on port ${CLI_PORT}${who}, but ${reason}`);
+	return true;
 }
 
 /**
@@ -331,8 +332,9 @@ async function start() {
 		} else {
 			// Auto-detect or launch CLI server
 			const alreadyRunning = await isPortListening(CLI_PORT);
+			let attach = true;
 			if (alreadyRunning) {
-				log(`[Launcher] CLI server detected on port ${CLI_PORT}`);
+				attach = await verifyExistingCliServer();
 			} else {
 				log(`[Launcher] Starting CLI server (port ${CLI_PORT})...`);
 				const launched = launchCli(CLI_PORT);
@@ -345,7 +347,7 @@ async function start() {
 					log(`[Launcher] Falling back to standalone mode`);
 				}
 			}
-			if (await isPortListening(CLI_PORT)) {
+			if (attach && await isPortListening(CLI_PORT)) {
 				cliUrl = `localhost:${CLI_PORT}`;
 			}
 		}
@@ -389,24 +391,19 @@ function launch(cliUrl?: string) {
 		if (code === RESTART_CODE) {
 			log('[Launcher] Restarting server...');
 			process.stdout.write('\x1b]0;Copilot Portal\x07');
-			// Check if CLI package version changed — only restart CLI if it did
+			// Restart the CLI server only if a different runtime is installed now
 			log(`[Launcher] cliLaunched=${cliLaunched}, cliStartVersion=${cliStartVersion}`);
 			if (cliLaunched) {
-				try {
-					const pkgPath = path.join(__dirname, '..', 'node_modules', '@github', 'copilot', 'package.json');
-					const diskVersion = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version;
-					log(`[Launcher] CLI version check: start=${cliStartVersion} disk=${diskVersion}`);
-					if (diskVersion && cliStartVersion && diskVersion !== cliStartVersion) {
-						log(`[Launcher] CLI updated (${cliStartVersion} → ${diskVersion}) — restarting CLI server`);
-						stopCli();
-						// Small delay to let the port free up before relaunching
-						setTimeout(() => start(), 500);
-						return;
-					} else {
-						log(`[Launcher] CLI version unchanged — keeping CLI running`);
-					}
-				} catch (e) {
-					log(`[Launcher] CLI version check failed: ${e}`);
+				const diskVersion = describeCliRuntime()?.key ?? null;
+				log(`[Launcher] CLI runtime check: start=${cliStartVersion} disk=${diskVersion}`);
+				if (diskVersion && cliStartVersion && diskVersion !== cliStartVersion) {
+					log(`[Launcher] CLI runtime updated (${cliStartVersion} → ${diskVersion}) — restarting CLI server`);
+					stopCli();
+					// Small delay to let the port free up before relaunching
+					setTimeout(() => start(), 500);
+					return;
+				} else {
+					log(`[Launcher] CLI runtime unchanged — keeping CLI running`);
 				}
 			} else {
 				log(`[Launcher] CLI not managed by launcher — skipping CLI restart`);

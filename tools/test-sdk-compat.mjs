@@ -299,6 +299,7 @@ function handle(result = {}) {
 	events.length = 0;
 	h.onAssistantMessage({ content: '', reasoningText: 'Scan found customer names', toolRequests: [{ name: 'ask_user', toolCallId: 'q1' }] });
 	assert.equal(events.find(e => e.type === 'message_end').reasoning, 'Scan found customer names', 'Recorded reasoning must reach the client even when none streamed');
+	assert.equal(events.find(e => e.type === 'message_end').precedesQuestion, true, 'A step that asks the user is flagged so its reasoning can be shown open');
 	const askHistory = SessionHandle.buildHistoryEvents([
 		{ type: 'user.message', data: { content: 'Check before push?' } },
 		{ type: 'assistant.message', data: { content: 'Running checks.', reasoningText: 'Plan the scan', toolRequests: [{ name: 'powershell', toolCallId: 't1' }] } },
@@ -314,6 +315,8 @@ function handle(result = {}) {
 	const questionIndex = askHistory.findIndex(e => e.type === 'delta' && e.content === 'Push as-is?');
 	assert.ok(contextIndex >= 0 && askHistory[contextIndex - 1]?.type !== 'delta', 'Reasoning before a text-less question survives reload as its own row');
 	assert.ok(questionIndex > contextIndex, 'The question follows the reasoning that explains it');
+	assert.equal(askHistory[contextIndex].precedesQuestion, true, 'After reload, reasoning before a question is still flagged to show open');
+	assert.equal(idles[0].precedesQuestion, undefined, 'Ordinary steps keep their Thought collapsed');
 	assert.equal(askHistory.filter(e => e.reasoning === 'Scan found customer names').length, 1, 'Reasoning is not duplicated');
 	assert.equal(SessionHandle.buildHistoryEvents([
 		{ type: 'user.message', data: { content: 'Hi' } },
@@ -550,6 +553,65 @@ function handle(result = {}) {
 	assert.equal(npmFlag('all'), '');
 	assert.equal(npmFlag('undefined'), '', 'Older npm without the setting gets no unknown flag');
 	assert.equal(npmFlag(new Error('npm missing')), '');
+}
+
+{
+	// Runtimes and tools are launched by explicit path, never by whatever is first on PATH.
+	for (const file of ['src/launcher.ts', 'src/server.ts', 'src/main.ts']) {
+		const source = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+		assert.doesNotMatch(source, /where\.exe['"]?,?\s*\[?['"]copilot|copilot --server|spawn\(['"]copilot['"]|['"]copilot\.cmd['"]/, `${file} must not resolve copilot from PATH`);
+	}
+	const tunnelSource = await readFile(new URL('../src/tunnel.ts', import.meta.url), 'utf8');
+	assert.doesNotMatch(tunnelSource, /spawn\(['"]devtunnel['"]|runCapture\(['"]devtunnel['"]|`devtunnel (show|create|port|delete|user)/, 'tunnel.ts must run the selected devtunnel binary');
+	const bundlePath = fileURLToPath(new URL('./cli-runtime-test.tmp.mjs', import.meta.url));
+	await build({
+		absWorkingDir: root,
+		stdin: { contents: "export * from './src/cli-runtime.ts'; export { pickDevtunnelBinary } from './src/tunnel.ts';", resolveDir: root, loader: 'ts' },
+		bundle: true, packages: 'external', platform: 'node', format: 'esm', outfile: bundlePath,
+	});
+	let rtModule;
+	try { rtModule = await import(`${new URL('./cli-runtime-test.tmp.mjs', import.meta.url).href}`); }
+	finally { (await import('node:fs')).rmSync(bundlePath, { force: true }); }
+	const { pickDevtunnelBinary, isPortalPath, describeCliRuntime, parseNetstatListeners, pickCopilotCli } = rtModule;
+	const cli = (p, version) => ({ path: p, version, shell: false });
+	assert.equal(pickCopilotCli([cli('shim', null), cli('winget', '1.0.119'), cli('npm', '1.0.112')], '1.0.112').path, 'npm', 'The copy matching the runtime wins');
+	assert.equal(pickCopilotCli([cli('shim', null), cli('old', '1.0.98'), cli('new', '1.0.119')], '1.0.112').path, 'new', 'Otherwise the newest working copy');
+	assert.equal(pickCopilotCli([cli('shim', null)], '1.0.112'), null, 'A broken shim is never used');
+	const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+	assert.equal(manifest.dependencies['@github/copilot'], undefined, 'Portal does not install or update the standalone CLI');
+	const updaterBundle = fileURLToPath(new URL('./updater-test.tmp.mjs', import.meta.url));
+	await build({ absWorkingDir: root, entryPoints: ['src/updater.ts'], bundle: true, packages: 'external', platform: 'node', format: 'esm', outfile: updaterBundle });
+	let describePackageUpdate;
+	try { ({ describePackageUpdate } = await import(new URL('./updater-test.tmp.mjs', import.meta.url).href)); }
+	finally { (await import('node:fs')).rmSync(updaterBundle, { force: true }); }
+	const sdkUpdate = { name: '@github/copilot-sdk', installed: '1.0.34', latest: '1.0.35', hasUpdate: true, runtime: { installed: '1.0.112', latest: '1.0.113' } };
+	assert.equal(describePackageUpdate(sdkUpdate), 'Copilot SDK 1.0.34 → 1.0.35 (CLI 1.0.112 → 1.0.113)');
+	assert.equal(describePackageUpdate({ ...sdkUpdate, runtime: { installed: '1.0.112', latest: '1.0.112' } }), 'Copilot SDK 1.0.34 → 1.0.35', 'No CLI part when the runtime is unchanged');
+	const netstat = [
+		'  Proto  Lokale Adresse         Remoteadresse          Status           PID',
+		'  TCP    127.0.0.1:3848         0.0.0.0:0              ABHÖREN          4100',
+		'  TCP    [::1]:3848             [::]:0                 ABHÖREN          4200',
+		'  TCP    127.0.0.1:3848         127.0.0.1:51234        HERGESTELLT      4100',
+		'  TCP    127.0.0.1:51234        127.0.0.1:3848         HERGESTELLT      9999',
+		'  TCP    0.0.0.0:38480          0.0.0.0:0              ABHÖREN          5555',
+		'  UDP    0.0.0.0:3848           *:*                                     6666',
+	].join('\r\n');
+	assert.deepEqual(parseNetstatListeners(netstat, 3848).sort(), [4100, 4200], 'Listeners are found on non-English Windows and IPv6, never clients or other ports');
+	const pick = list => pickDevtunnelBinary(list)?.path;
+	assert.equal(pick([{ path: 'old', version: '1.0.1200+a' }, { path: 'new', version: '1.0.1516+b' }]), 'new', 'Newest devtunnel wins regardless of PATH order');
+	assert.equal(pick([{ path: 'unknown', version: null }, { path: 'known', version: '1.0.1' }]), 'known');
+	assert.equal(pick([]), undefined);
+	assert.equal(isPortalPath('C:\\Program Files\\Microsoft VS Code\\bin\\copilot-shim\\copilot.exe'), false);
+	assert.equal(isPortalPath(null), false);
+	const saved = process.env.COPILOT_CLI_PATH;
+	try {
+		process.env.COPILOT_CLI_PATH = fileURLToPath(new URL('../package.json', import.meta.url));
+		assert.equal(describeCliRuntime().source, 'override', 'COPILOT_CLI_PATH deliberately selects another runtime');
+		process.env.COPILOT_CLI_PATH = 'Z:\\missing\\copilot.exe';
+		assert.equal(describeCliRuntime(), null, 'A missing override is reported, not replaced by a PATH lookup');
+	} finally {
+		if (saved === undefined) delete process.env.COPILOT_CLI_PATH; else process.env.COPILOT_CLI_PATH = saved;
+	}
 }
 
 async function resumeCase(shared, error) {

@@ -238,6 +238,7 @@ interface Message {
 	role: 'user' | 'assistant';
 	content: string;
 	reasoning?: string;
+	expandReasoning?: boolean; // reasoning is the only context for a following question — show it open
 	timestamp: number;
 	model?: string;
 	intermediate?: boolean;
@@ -312,6 +313,7 @@ interface InputRequest {
 
 interface PortalInfo {
 	version: string;
+	sdkVersion?: string;
 	login: string;
 	defaultCwd?: string;
 	lanUrl?: string;
@@ -347,6 +349,7 @@ interface PackageUpdate {
 	installed: string;
 	latest: string;
 	hasUpdate: boolean;
+	runtime?: { installed: string | null; latest: string | null };
 }
 
 interface UpdateStatus {
@@ -1118,7 +1121,7 @@ function SessionDrawer({
 						<div>
 							<div className="text-sm font-semibold">GitHub Copilot CLI</div>
 							<div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-								{info ? <>v{info.version} · <a href="https://github.com/settings/copilot" target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>{info.login}</a></> : 'Loading…'}
+								{info ? <>v{info.version}{info.sdkVersion && info.sdkVersion !== 'unknown' ? ` · SDK ${info.sdkVersion}` : ''} · <a href="https://github.com/settings/copilot" target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', textDecoration: 'underline' }}>{info.login}</a></> : 'Loading…'}
 							</div>
 						</div>
 						<div className="flex-1" />
@@ -2623,6 +2626,7 @@ export default function App() {
 					displayLabel?: string;
 					intermediate?: boolean;
 					reasoning?: string;
+					precedesQuestion?: boolean;
 					images?: string[];
 					imageTool?: ToolSummaryItem;
 					turnActive?: boolean;
@@ -3036,6 +3040,7 @@ export default function App() {
 								role: 'assistant',
 								content: '',
 								reasoning: event.reasoning,
+								expandReasoning: event.precedesQuestion || undefined,
 								intermediate: true,
 								timestamp: event.timestamp ?? Date.now(),
 								model: event.model,
@@ -3160,6 +3165,9 @@ export default function App() {
 							role: 'assistant',
 							content,
 							reasoning,
+							// Reasoning with no visible text right before a question may be the
+							// only explanation of what the question is about.
+							expandReasoning: (!content && event.precedesQuestion && !!reasoning) || undefined,
 							// A row with no text (tools/reasoning only) renders as an intermediate step.
 							intermediate: event.intermediate || !content || undefined,
 							model: event.model,
@@ -6086,7 +6094,9 @@ export default function App() {
 								<span className="flex-1" style={{ color: 'var(--text)' }}>
 									{[
 										portalUpdate ? `Portal v${portalUpdate.installed} → v${portalUpdate.latest}` : '',
-										...updatable.map(p => `${p.name.replace('@github/', '')} ${p.installed} → ${p.latest}`),
+										...updatable.map(p => p.name === '@github/copilot-sdk'
+											? `Copilot SDK ${p.installed} → ${p.latest}${p.runtime?.latest && p.runtime.latest !== p.runtime.installed ? ` (CLI ${p.runtime.installed ?? '?'} → ${p.runtime.latest})` : ''}`
+											: `${p.name.replace('@github/', '')} ${p.installed} → ${p.latest}`),
 									].filter(Boolean).join(', ')}
 								</span>
 							)}
@@ -6234,7 +6244,7 @@ export default function App() {
 					{(() => {
 						// Consolidate consecutive rows with no text (tool summaries and/or reasoning)
 						const visibleMessages = messages.filter(m => m.content.trim() || m.toolSummary?.length || m.images?.length || (m.role === 'assistant' && m.reasoning));
-						const isStepOnly = (m: Message) => m.role === 'assistant' && !m.content.trim() && !m.images?.length && !m.questionChoices?.length && !!(m.toolSummary?.length || m.reasoning);
+						const isStepOnly = (m: Message) => m.role === 'assistant' && !m.content.trim() && !m.images?.length && !m.questionChoices?.length && !m.expandReasoning && !!(m.toolSummary?.length || m.reasoning);
 						const consolidated: Message[] = [];
 						for (const msg of visibleMessages) {
 							const prev = consolidated[consolidated.length - 1];
@@ -6339,7 +6349,7 @@ export default function App() {
 									</details>
 								)}
 								{msg.role === 'assistant' && msg.reasoning && (
-									<details style={{ marginBottom: '8px' }}>
+									<details open={msg.expandReasoning || undefined} style={{ marginBottom: '8px' }}>
 										<summary style={{
 											cursor: 'pointer', listStyle: 'none', display: 'flex', alignItems: 'center',
 											gap: '5px', fontSize: '11px', color: 'var(--text-muted)', userSelect: 'none',

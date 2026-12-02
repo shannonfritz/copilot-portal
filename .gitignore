@@ -12,6 +12,8 @@ debug/
 work/
 # Portal-scoped npm registry pin, written at runtime by start-portal.cmd
 .npmrc
+# Copy of the Copilot runtime the shared CLI server runs from on Windows (cli-runtime.ts)
+.cli-runtime/
 
 # Build artifacts
 releases/

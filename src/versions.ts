@@ -1,6 +1,7 @@
 /**
  * Version inventory — a one-shot snapshot of what this Portal process is actually
- * running: the Portal build, the bundled Copilot CLI + SDK, the Node runtime, and
+ * running: the Portal build, the Copilot runtime it launches (the one bundled with
+ * the SDK, unless COPILOT_CLI_PATH overrides it), the SDK, the Node runtime, and
  * the agent-capability tools (pwsh, uv, python) that the CLI/MCP servers depend on.
  *
  * Two consumers:
@@ -19,6 +20,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { describeCliRuntime, installedSdkPackage } from './cli-runtime.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.join(__dirname, '..');
@@ -70,12 +72,17 @@ function binVersion(cmd: string, args: string[], re: RegExp): string | null {
 	}
 }
 
+/** Installed Copilot SDK version (cheap: reads its package.json). */
+export function sdkVersion(): string {
+	return pkgVersion(installedSdkPackage());
+}
+
 /** Collect the full runtime version inventory. Cheap; safe to call once at boot. */
 export function collectVersionInventory(): VersionInventory {
 	return {
 		portal: rootVersion(),
-		cli: pkgVersion('@github/copilot'),
-		sdk: pkgVersion('@github/copilot-sdk'),
+		cli: describeCliRuntime()?.version ?? 'unknown',
+		sdk: sdkVersion(),
 		node: process.versions.node,
 		pwsh: binVersion('pwsh', ['--version'], /PowerShell\s+([\d.]+)/i),
 		uv: binVersion('uv', ['--version'], /\b([\d]+\.[\d.]+)\b/),

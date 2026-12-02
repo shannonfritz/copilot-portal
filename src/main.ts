@@ -6,7 +6,7 @@ import * as net from 'node:net';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { cliNodeOptions, cliSpawnEnv } from './cli-env.js';
+import { copilotCliInstallHint, describeCliRuntime, findCopilotCli, startCliServer, stopListeners, type CopilotCli } from './cli-runtime.js';
 
 // Prefix timestamps on [CLI subprocess] lines written directly to stderr by the SDK
 const origStderrWrite = process.stderr.write.bind(process.stderr);
@@ -384,13 +384,25 @@ if (process.stdin.isTTY) {
 		renderCliPage();
 	};
 
-	let confirmingCliLaunch: { sessionId?: string } | null = null;
+	let confirmingCliLaunch: { sessionId?: string; cli: CopilotCli } | null = null;
 
 	const launchCliTui = (sessionId?: string) => {
+		// TUI mode needs the full Copilot CLI, which the user installs (Portal doesn't manage it).
+		const cli = findCopilotCli();
+		if (!cli) {
+			console.log('\n  TUI mode needs the GitHub Copilot CLI, which was not found.');
+			console.log(`  Install it: ${copilotCliInstallHint()}\n`);
+			return;
+		}
 		// Show confirmation — switching from headless to TUI requires server restart
-		confirmingCliLaunch = { sessionId };
+		confirmingCliLaunch = { sessionId, cli };
 		console.log('\n  This will restart the CLI server in TUI mode.');
 		console.log('  The portal will briefly disconnect and reconnect.');
+		const runtime = describeCliRuntime()?.version;
+		if (runtime && cli.version !== runtime) {
+			console.log(`  Note: the installed Copilot CLI is ${cli.version}, but Portal's runtime is ${runtime}.`);
+			console.log('  If their protocols differ, Portal can\'t reconnect until you exit the TUI.');
+		}
 		console.log('\n  [y] Continue  [n] Cancel\n');
 	};
 
@@ -402,35 +414,27 @@ if (process.stdin.isTTY) {
 			return;
 		}
 		if (key === 'y') {
-			const sessionId = confirmingCliLaunch.sessionId;
+			const { sessionId, cli } = confirmingCliLaunch;
 			confirmingCliLaunch = null;
 
 			console.log('  Stopping headless CLI server...');
 			// Notify portal clients that the CLI server is switching
 			server.broadcastAll({ type: 'info', content: 'Switching CLI Server to TUI mode - reloading...' });
-			// Kill the process on port 3848
-			if (process.platform === 'win32') {
-				spawnSync('pwsh', ['-NoProfile', '-Command',
-					`Get-NetTCPConnection -LocalPort 3848 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }`
-				], { stdio: 'ignore', windowsHide: true });
-			}
+			// Stop the headless CLI server on port 3848
+			stopListeners(3848);
 
 			// Wait a moment for port to free, then launch TUI server
 			setTimeout(() => {
 				const tuiArgs = ['--ui-server', '--port', '3848'];
 				if (sessionId) tuiArgs.push('--resume', sessionId);
+				const quote = (s: string) => (/\s/.test(s) ? `"${s}"` : s);
+				const cmd = [cli.path, ...tuiArgs].map(quote).join(' ');
 				if (process.platform === 'win32') {
-					// Resolve full path to copilot.exe so wt/Start-Process can find it
-					const which = spawnSync('where.exe', ['copilot.exe'], { stdio: 'pipe', windowsHide: true });
-					const copilotPath = which.status === 0 ? which.stdout.toString().trim().split(/\r?\n/)[0] : 'copilot';
-					const cmd = `"${copilotPath}" ${tuiArgs.join(' ')}`;
 					exec(`wt -w 0 new-tab --title "Copilot CLI" ${cmd}`);
 				} else if (process.platform === 'darwin') {
-					const cmd = `copilot ${tuiArgs.join(' ')}`;
-					exec(`osascript -e 'tell app "Terminal" to do script "${cmd}"'`);
+					exec(`osascript -e 'tell app "Terminal" to do script "${cmd.replace(/"/g, '\\"')}"'`);
 				} else {
-					const cmd = `copilot ${tuiArgs.join(' ')}`;
-					exec(`x-terminal-emulator -e "${cmd}" 2>/dev/null || xterm -e "${cmd}" &`);
+					exec(`x-terminal-emulator -e ${cmd} 2>/dev/null || xterm -e ${cmd} &`);
 				}
 				console.log(`  CLI TUI opening${sessionId ? ` (session ${sessionId.slice(0, 8)})` : ' (new session)'}...`);
 				console.log('  Portal will reconnect automatically.\n');
@@ -444,16 +448,7 @@ if (process.stdin.isTTY) {
 					sock.on('error', () => {
 						clearInterval(watchTuiExit);
 						console.log('TUI exited — restarting headless CLI server');
-						if (process.platform === 'win32') {
-							const which = spawnSync('where.exe', ['copilot.exe'], { stdio: 'pipe', windowsHide: true });
-							if (which.status === 0) {
-								const copilotPath = which.stdout.toString().trim().split(/\r?\n/)[0];
-								// Raise CLI heap on the headless relaunch too (cli-env.ts).
-								exec(`pwsh -NoProfile -Command "$env:NODE_OPTIONS='${cliNodeOptions()}'; Start-Process -FilePath '${copilotPath}' -ArgumentList '--server','--port','3848' -WindowStyle Hidden"`, { windowsHide: true });
-							}
-						} else {
-							exec('copilot --server --port 3848 &', { env: cliSpawnEnv() });
-						}
+						startCliServer(3848, stampedLog);
 					});
 					sock.setTimeout(1000, () => { sock.destroy(); });
 				}, 3000);

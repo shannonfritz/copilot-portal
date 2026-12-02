@@ -27,10 +27,14 @@ RUN cd webui && npm ci --no-fund --no-audit
 COPY . .
 RUN npm run build
 
-# NOTE: @github/copilot >=1.0.65 ships its native runtime as per-platform optional
-# dependencies (@github/copilot-<os>-<arch>); npm installs only the one matching the
-# build arch, so there are no foreign-platform binaries to prune. The old
-# prebuilds/mxc-bin trim step was removed (the package no longer vendors them).
+# The Copilot runtime comes with @github/copilot-sdk (its per-platform package,
+# @github/copilot-sdk-<os>-<arch>); npm installs only the one matching the build arch.
+#
+# The standalone Copilot CLI, used for web sign-in (`copilot login`) and TUI mode, is
+# not a Portal dependency. The image provides it, pinned to the runtime version the
+# SDK bundles so the two always match.
+RUN CLI_VERSION="$(node -p "require('./node_modules/@github/copilot-sdk/package.json').copilotCliVersion")" \
+ && npm install --prefix /opt/copilot-cli --no-fund --no-audit "@github/copilot@${CLI_VERSION}"
 
 # ---- Stage 2: runtime ----
 FROM node:24-bookworm-slim AS runtime
@@ -121,6 +125,8 @@ COPY --from=builder --chown=copilot:copilot /app/bin ./bin
 # this the multi-stage final image would drop it and the picker shows only
 # Blank + Import. The desktop zip ships it via package.mjs's file list.
 COPY --from=builder --chown=copilot:copilot /app/examples ./examples
+# Standalone Copilot CLI for web sign-in and TUI mode (see the builder stage).
+COPY --from=builder /opt/copilot-cli /opt/copilot-cli
 
 # Entrypoint (strip any CRLs so it runs on Linux regardless of host checkout).
 # Use an absolute chmod mode (0755) — `chmod +x` is masked by the build host's
@@ -151,7 +157,7 @@ ENV COPILOT_CONTAINER=1 \
     PGID=${PGID} \
     HOME=/home/copilot \
     PORTAL_WORKSPACE_DIR=/work \
-    PATH="/home/copilot/.local/bin:/app/node_modules/.bin:${PATH}"
+    PATH="/home/copilot/.local/bin:/app/node_modules/.bin:/opt/copilot-cli/node_modules/.bin:${PATH}"
 
 # Build-time version stamps, queryable via `docker inspect` without running the
 # container. These are the PINNED build-time values; the runtime-actual versions

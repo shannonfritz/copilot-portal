@@ -1,6 +1,6 @@
-import { spawn, execSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, execSync, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, unlinkSync, realpathSync, accessSync, chmodSync, renameSync, constants as fsConstants } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, unlinkSync, realpathSync, accessSync, chmodSync, renameSync, readdirSync, constants as fsConstants } from 'node:fs';
 import { join, dirname } from 'node:path';
 
 export interface TunnelUpgradeCheck {
@@ -56,6 +56,70 @@ export interface TunnelStatus {
 }
 
 type TunnelNotify = (level: 'info' | 'warning', message: string, url?: string) => void;
+
+interface DevtunnelBinary { path: string; version: string | null }
+
+/** "1.0.1516+7e996fe917" → [1, 0, 1516]; unknown versions sort lowest. */
+function versionParts(v: string | null): number[] {
+	return v ? v.split('+')[0].split('.').map(n => parseInt(n, 10) || 0) : [];
+}
+
+function compareVersions(a: string | null, b: string | null): number {
+	const pa = versionParts(a), pb = versionParts(b);
+	for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+		const d = (pa[i] ?? -1) - (pb[i] ?? -1);
+		if (d !== 0) return d;
+	}
+	return 0;
+}
+
+/** The copy to run: the newest version (unknown versions rank lowest). */
+export function pickDevtunnelBinary(all: DevtunnelBinary[]): DevtunnelBinary | null {
+	return all.reduce<DevtunnelBinary | null>((a, b) => (!a || compareVersions(b.version, a.version) > 0 ? b : a), null);
+}
+
+/** Quote a path for a shell command string. */
+function shellQuote(p: string): string {
+	return /[\s"]/.test(p) ? `"${p}"` : p;
+}
+
+/**
+ * Every devtunnel executable on this machine: PATH matches, plus WinGet's install
+ * locations, which a long-running Portal's PATH may not include yet. Machines can
+ * carry several copies (WinGet, a direct download, an old manual install); running
+ * whichever happened to be first on PATH left an outdated one in use after a
+ * "successful" upgrade of a different copy.
+ */
+export function findDevtunnelBinaries(): DevtunnelBinary[] {
+	const paths: string[] = [];
+	try {
+		const out = execSync(process.platform === 'win32' ? 'where.exe devtunnel' : 'which -a devtunnel', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+		paths.push(...out.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+	} catch { /* none on PATH */ }
+	const localAppData = process.env.LOCALAPPDATA;
+	if (process.platform === 'win32' && localAppData) {
+		paths.push(join(localAppData, 'Microsoft', 'WinGet', 'Links', 'devtunnel.exe'));
+		const pkgs = join(localAppData, 'Microsoft', 'WinGet', 'Packages');
+		try {
+			for (const dir of readdirSync(pkgs)) {
+				if (dir.toLowerCase().startsWith('microsoft.devtunnel_')) paths.push(join(pkgs, dir, 'devtunnel.exe'));
+			}
+		} catch { /* no WinGet packages */ }
+	}
+	const seen = new Set<string>();
+	const result: DevtunnelBinary[] = [];
+	for (const p of paths) {
+		let real: string;
+		try { real = realpathSync(p); } catch { continue; }
+		const key = process.platform === 'win32' ? real.toLowerCase() : real;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		const r = spawnSync(real, ['--version'], { encoding: 'utf8', timeout: 15_000, windowsHide: true });
+		const m = `${r.stdout ?? ''}${r.stderr ?? ''}`.match(/Tunnel CLI version:\s*(\S+)/i);
+		result.push({ path: real, version: m ? m[1] : null });
+	}
+	return result;
+}
 
 export class TunnelManager {
 	private process: ChildProcess | null = null;
@@ -113,16 +177,34 @@ export class TunnelManager {
 
 	/** Check if devtunnel CLI is available */
 	isInstalled(): boolean {
-		try {
-			execSync(process.platform === 'win32' ? 'where.exe devtunnel' : 'which devtunnel', { stdio: 'ignore' });
-			return true;
-		} catch { return false; }
+		return this.resolveBinary() !== null;
+	}
+
+	private binary: DevtunnelBinary | null | undefined;
+
+	/** The devtunnel executable to run: the newest copy found (re-scanned after upgrades). */
+	private resolveBinary(): DevtunnelBinary | null {
+		if (this.binary !== undefined) return this.binary;
+		const all = findDevtunnelBinaries();
+		const best = pickDevtunnelBinary(all);
+		this.binary = best;
+		if (best) {
+			const others = all.filter(b => b !== best).map(b => `${b.path} (${b.version ?? 'unknown'})`);
+			const msg = `[Tunnel] Using devtunnel ${best.version ?? 'unknown version'} at ${best.path}${others.length ? `; also found ${others.join(', ')}` : ''}`;
+			if (this.log) this.log(msg); else console.log(msg);
+		}
+		return best;
+	}
+
+	/** Command for the selected devtunnel executable (the bare name when none was found, so errors surface). */
+	private bin(): string {
+		return this.resolveBinary()?.path ?? 'devtunnel';
 	}
 
 	/** Check if user is logged in */
 	isLoggedIn(): boolean {
 		try {
-			const result = execSync('devtunnel user show', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+			const result = execSync(`${shellQuote(this.bin())} user show`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
 			return result.includes('Logged in');
 		} catch { return false; }
 	}
@@ -141,7 +223,7 @@ export class TunnelManager {
 
 	/** Installed devtunnel CLI version (e.g. "1.0.1516+7e996fe917"), or null. */
 	async getVersion(): Promise<string | null> {
-		const r = await runCapture('devtunnel', ['--version'], 15_000);
+		const r = await runCapture(this.bin(), ['--version'], 15_000);
 		const m = r.output.match(/Tunnel CLI version:\s*(\S+)/i);
 		return m ? m[1] : null;
 	}
@@ -170,13 +252,9 @@ export class TunnelManager {
 		return { current, available };
 	}
 
-	/** Path to the devtunnel binary on PATH (symlinks resolved), or null. */
+	/** Path of the devtunnel binary Portal runs, or null. */
 	private resolveBinaryPath(): string | null {
-		try {
-			const out = execSync(process.platform === 'win32' ? 'where.exe devtunnel' : 'which devtunnel', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-			const first = out.split(/\r?\n/).map(s => s.trim()).find(Boolean);
-			return first ? realpathSync(first) : null;
-		} catch { return null; }
+		return this.resolveBinary()?.path ?? null;
 	}
 
 	/** Replace the binary in place with the latest direct download (no admin; only if user-writable). */
@@ -247,8 +325,13 @@ export class TunnelManager {
 			({ ok, message } = await this.directDownloadUpgrade());
 		}
 
+		// Re-scan: the upgrade may have updated a different copy than the one Portal ran.
+		this.binary = undefined;
 		const after = await this.getVersion();
 		if (!ok) message += `. Upgrade manually: ${TunnelManager.upgradeCommand()}`;
+		else if (before && compareVersions(after, before) <= 0 && !/no newer version/i.test(message)) {
+			message += `, but the devtunnel Portal runs (${this.bin()}) is still ${after ?? 'an unknown version'}`;
+		}
 		return { ok, message, before, after };
 	}
 
@@ -260,7 +343,7 @@ export class TunnelManager {
 	/** Check if a named tunnel already exists */
 	private tunnelExists(name: string): boolean {
 		try {
-			execSync(`devtunnel show ${name}`, { stdio: 'ignore' });
+			execSync(`${shellQuote(this.bin())} show ${name}`, { stdio: 'ignore' });
 			return true;
 		} catch { return false; }
 	}
@@ -268,8 +351,8 @@ export class TunnelManager {
 	/** Create a named tunnel with port forwarding */
 	private createTunnel(name: string, allowAnonymous: boolean): void {
 		const anonFlag = allowAnonymous ? ' --allow-anonymous' : '';
-		execSync(`devtunnel create ${name}${anonFlag}`, { stdio: 'ignore' });
-		execSync(`devtunnel port create ${name} -p ${this.port}`, { stdio: 'ignore' });
+		execSync(`${shellQuote(this.bin())} create ${name}${anonFlag}`, { stdio: 'ignore' });
+		execSync(`${shellQuote(this.bin())} port create ${name} -p ${this.port}`, { stdio: 'ignore' });
 	}
 
 	/** Start hosting the tunnel, returns the public URL */
@@ -293,7 +376,7 @@ export class TunnelManager {
 		}
 
 		return new Promise<string>((resolve, reject) => {
-			const proc = spawn('devtunnel', ['host', config.name], {
+			const proc = spawn(this.bin(), ['host', config.name], {
 				stdio: ['pipe', 'pipe', 'pipe'],
 				windowsHide: true,
 			});
@@ -437,7 +520,7 @@ export class TunnelManager {
 		const config = this.config;
 		if (config) {
 			try {
-				execSync(`devtunnel delete ${config.name} --force`, { stdio: 'ignore' });
+				execSync(`${shellQuote(this.bin())} delete ${config.name} --force`, { stdio: 'ignore' });
 			} catch { /* tunnel may not exist */ }
 			try {
 				if (existsSync(this.configPath)) unlinkSync(this.configPath);
@@ -493,15 +576,24 @@ export class TunnelManager {
 		if (!this.config?.wasRunning || this.restartTimer || this.restarting) return;
 		if (this.outdated) return; // waiting for the user to upgrade devtunnel
 		if (TunnelManager.isOutdatedError(reason)) {
-			// Retrying can't succeed until the CLI is upgraded — stop the backoff loop.
-			if (!this.outdated) {
-				this.outdated = true;
-				this.setStatus({ state: 'needs_attention', desired: true, detail: 'The tunnel service requires a newer devtunnel CLI' });
-				this.log?.(`[Tunnel] devtunnel CLI is outdated — the tunnel service rejected it. Upgrade: ${TunnelManager.upgradeCommand()}`);
-				this.notify?.('warning', 'Tunnel stopped: the devtunnel CLI on the host is outdated. Upgrade it from the Portal console (or run ' + TunnelManager.upgradeCommand() + ').');
-				this.onOutdated?.(reason);
+			// A newer copy may have been installed since we picked one (e.g. by winget
+			// while Portal was running). Switch to it and retry rather than give up.
+			const used = this.binary;
+			this.binary = undefined;
+			const now = this.resolveBinary();
+			if (now && used && compareVersions(now.version, used.version) > 0) {
+				this.log?.(`[Tunnel] devtunnel ${used.version} was rejected as outdated — switching to ${now.version} at ${now.path}`);
+			} else {
+				// Retrying can't succeed until the CLI is upgraded — stop the backoff loop.
+				if (!this.outdated) {
+					this.outdated = true;
+					this.setStatus({ state: 'needs_attention', desired: true, detail: 'The tunnel service requires a newer devtunnel CLI' });
+					this.log?.(`[Tunnel] devtunnel CLI is outdated — the tunnel service rejected it. Upgrade: ${TunnelManager.upgradeCommand()}`);
+					this.notify?.('warning', 'Tunnel stopped: the devtunnel CLI on the host is outdated. Upgrade it from the Portal console (or run ' + TunnelManager.upgradeCommand() + ').');
+					this.onOutdated?.(reason);
+				}
+				return;
 			}
-			return;
 		}
 
 		this.restartFailures++;

@@ -20,11 +20,21 @@ A mobile-friendly web portal for GitHub Copilot CLI sessions. Start the server o
 
 ## Dependencies
 
-Copilot Portal installs what it needs on first run. If **Node.js 22+** or **PowerShell 7** (optional — used by the Copilot CLI to run some tools) aren't already present, they're installed via `winget`, which may prompt for elevation (UAC). The **Copilot CLI** itself ships bundled as an npm dependency, so there's nothing to install separately.
+Copilot Portal installs what it needs on first run. If **Node.js 22+** or **PowerShell 7** (optional — used by the Copilot CLI to run some tools) aren't already present, they're installed via `winget`, which may prompt for elevation (UAC). The **Copilot runtime** ships with Portal's SDK dependency, so there's nothing to install for normal use. The standalone **GitHub Copilot CLI** is optional: Portal uses it only for the "Sign in with GitHub" screen and the console's TUI mode, and you install and update it yourself (`winget install GitHub.Copilot`). Without it, sign in with `gh auth login` or provide a token instead.
 
 You do need a **GitHub account with Copilot access** — check at [github.com/settings/copilot](https://github.com/settings/copilot).
 
 For an always-on headless/NAS deployment instead, jump to [Run in a container](#run-in-a-container-headless--nas).
+
+### Which Copilot runtime and DevTunnel Portal uses
+
+Portal runs the Copilot runtime bundled with its SDK (`@github/copilot-sdk-<platform>`), launched by full path, so the runtime always matches the SDK. It never uses whichever `copilot` comes first on PATH (VS Code's shim, a WinGet/Store install, an npm global), which caused protocol-version mismatches. Set `COPILOT_CLI_PATH` to deliberately use a different runtime. On Windows the shared CLI server runs from a copy in `.cli-runtime\` so in-app updates can replace the SDK while it's running; the first start after an SDK update makes that copy and can take a minute.
+
+If a CLI server is already listening on port 3848, Portal checks its version first. It replaces a stale server that Portal itself launched, attaches to a compatible external one (logging any version difference), and uses standalone mode instead of attaching to an incompatible one. Updates and dependency refreshes verify that the per-platform package holding the runtime is present and reinstall it if npm left it out.
+
+The in-app updater offers only SDK updates, since the runtime moves with the SDK; it shows the runtime version an SDK update brings. It does not install or update the standalone Copilot CLI. For sign-in and TUI mode, Portal finds the installed copies (PATH plus WinGet's install location), preferring one that matches the runtime's version, otherwise the newest that works, and warns before TUI mode when the versions differ. The container image installs the standalone CLI itself, pinned to the runtime's version.
+
+For DevTunnel, Portal finds every `devtunnel` on the machine (PATH plus WinGet's install locations), runs the newest, and logs which one it chose. After an upgrade, or when the tunnel service rejects the CLI as outdated, it re-checks and switches to a newer copy if one exists.
 
 ## Getting Started (Windows)
 
@@ -82,7 +92,7 @@ Marketplace MCP plugins are loaded by the CLI's native configuration discovery, 
 
 ## Model settings
 
-The current compatibility baseline is Copilot SDK 1.0.32 with CLI 1.0.110. The dependency lockfile pins this pair for container builds; an already-running external CLI must be updated and restarted separately.
+The current compatibility baseline is Copilot SDK 1.0.34, whose bundled runtime is CLI 1.0.112. The dependency lockfile pins it for container builds; an already-running external CLI must be updated and restarted separately.
 
 Message timestamps use local date and time (`YYYY-Mmm-dd` followed by your locale's time format). Assistant responses also show the producing model identifier when the CLI records it on that message, including in history and synchronized replies. Missing model attribution is omitted rather than inferred from the session's current selection or Auto setting.
 

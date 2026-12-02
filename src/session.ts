@@ -190,6 +190,8 @@ function decodeUnicodeEscapesArr(arr: string[] | undefined): string[] | undefine
 
 export interface PortalInfo {
 	version: string;
+	/** Copilot SDK package version (the CLI version above is the connected runtime's). */
+	sdkVersion?: string;
 	login: string;
 	models: ModelChoice[];
 	cliConnected?: boolean;
@@ -216,6 +218,7 @@ export interface PortalEvent {
 	modelSettingsPending?: boolean;
 	intermediate?: boolean; // true for assistant.message events that were mid-turn (history replay)
 	reasoning?: string; // complete reasoning recorded on assistant.message; replaces any streamed reasoning_delta text
+	precedesQuestion?: boolean; // this step called ask_user: its reasoning may be the only context for the question
 	timestamp?: number; // ms epoch — set on history events if the SDK provides it
 	toolSummary?: ToolSummaryEntry[];
 	askUserChoices?: string[]; // choices that were presented for an ask_user response
@@ -1069,7 +1072,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 				const reasoning = roundReasoning[i];
 				if (content || toolSummary || reasoning) {
 					if (content) result.push({ type: 'delta', content, timestamp: roundTimestamps[i] });
-					result.push({ type: 'idle', intermediate: intermediate || undefined, toolSummary, agentId, agentName, model: roundModels[i], reasoning, timestamp: roundTimestamps[i] });
+					result.push({ type: 'idle', intermediate: intermediate || undefined, toolSummary, agentId, agentName, model: roundModels[i], reasoning, timestamp: roundTimestamps[i], precedesQuestion: followedByAskUser || undefined });
 				}
 
 				// Emit any buffered ask_user Q&A
@@ -2027,6 +2030,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			type: 'message_end',
 			model: d.model,
 			reasoning: d.reasoningText?.trim() || undefined,
+			precedesQuestion: toolReqs.some(t => t.name === 'ask_user') || undefined,
 			intermediate: isIntermediate || undefined,
 			toolCallIds: toolCallIds.length > 0 ? toolCallIds : undefined,
 			...this.agentTag(),

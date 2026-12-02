@@ -60,8 +60,8 @@ if ! node -e "try{const f=require('fs').readFileSync(require('path').join(requir
     echo "  screen. Click \"Sign in with GitHub\" and follow the device-code"
     echo "  prompt in your browser; no terminal interaction needed."
     echo
-    echo "  (Prefer the terminal? You can still run 'npx copilot login' here"
-    echo "   before starting, or press Ctrl-C and do so now.)"
+    echo "  (Prefer the terminal? Run 'copilot login' before starting if you have the"
+    echo "   GitHub Copilot CLI installed, or press Ctrl-C and do so now.)"
     echo
 fi
 

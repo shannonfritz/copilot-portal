@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec, execSync } from 'node:child_process';
 import { npmAllowRemoteFlag } from './npm-config.js';
+import { describeCliRuntime, installedSdkPackage, runtimeInstallProblems } from './cli-runtime.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.join(__dirname, '..');
@@ -17,6 +18,8 @@ export interface PackageUpdate {
 	installed: string;
 	latest: string;
 	hasUpdate: boolean;
+	/** For the SDK: the Copilot runtime version it bundles now, and with the update. */
+	runtime?: { installed: string | null; latest: string | null };
 }
 
 export interface PortalUpdate {
@@ -38,6 +41,13 @@ export interface UpdateStatus {
 
 /** Packages to monitor for updates */
 const TRACKED_PACKAGES = ['@github/copilot-sdk'] as const;
+
+/** One update as shown to users, e.g. "Copilot SDK 1.0.34 → 1.0.35 (CLI 1.0.112 → 1.0.113)". */
+export function describePackageUpdate(p: PackageUpdate, arrow = '→'): string {
+	if (p.name !== '@github/copilot-sdk') return `${p.name} ${p.installed} ${arrow} ${p.latest}`;
+	const cli = p.runtime?.latest && p.runtime.latest !== p.runtime.installed ? ` (CLI ${p.runtime.installed ?? '?'} ${arrow} ${p.runtime.latest})` : '';
+	return `Copilot SDK ${p.installed} ${arrow} ${p.latest}${cli}`;
+}
 
 /*
  * Registry policy: checks and installs use ONLY npm's configured registry.
@@ -80,8 +90,6 @@ export class UpdateChecker {
 			const v = getInstalledVersion(name);
 			if (v) this.startupVersions[name] = v;
 		}
-		const cliV = getInstalledVersion('@github/copilot');
-		if (cliV) this.startupVersions['@github/copilot'] = cliV;
 		// Parse GitHub repo from package.json for portal self-update
 		try {
 			const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'));
@@ -169,11 +177,12 @@ export class UpdateChecker {
 				const hasUpdate = this.computeHasUpdate(installed, latest);
 				results.push({ name, installed: installed ?? 'unknown', latest: latest ?? 'unknown', hasUpdate });
 			}
-			// Also check the CLI binary version (bundled as @github/copilot via copilot-sdk)
-			const cliInstalled = getInstalledVersion('@github/copilot');
-			const cliLatest = await fetchLatestVersion('@github/copilot', this.log);
-			const cliHasUpdate = this.computeHasUpdate(cliInstalled, cliLatest);
-			results.push({ name: '@github/copilot', installed: cliInstalled ?? 'unknown', latest: cliLatest ?? 'unknown', hasUpdate: cliHasUpdate });
+			// The Copilot runtime comes with the SDK, so the SDK is the only Copilot update.
+			// The standalone Copilot CLI (sign-in, TUI mode) is installed and updated by the user.
+			const sdk = results.find(p => p.name === '@github/copilot-sdk');
+			const runtimeNow = describeCliRuntime()?.version;
+			const runtimeNext = sdk?.hasUpdate ? await fetchBundledCliVersion(sdk.latest) : null;
+			if (sdk) sdk.runtime = { installed: runtimeNow ?? null, latest: sdk.hasUpdate ? runtimeNext : runtimeNow ?? null };
 
 			this.packages = results;
 			this.lastChecked = Date.now();
@@ -216,12 +225,14 @@ export class UpdateChecker {
 			// noise). The startup [Versions] line is a one-shot boot snapshot and the
 			// only readout in container mode; these complement it per-check.
 			for (const p of results) {
-				this.log(`[Version] ${p.name} ${p.installed} (package)`);
+				this.log(p.name === '@github/copilot-sdk'
+					? `[Version] Copilot SDK ${p.installed}${runtimeNow ? ` (CLI ${runtimeNow})` : ''}`
+					: `[Version] ${p.name} ${p.installed} (package)`);
 			}
 
 			const updatable = results.filter(p => p.hasUpdate);
 			if (updatable.length > 0) {
-				this.log(`[Update] Updates available: ${updatable.map(p => `${p.name} ${p.installed} → ${p.latest}`).join(', ')}`);
+				this.log(`[Update] Updates available: ${updatable.map(p => describePackageUpdate(p)).join(', ')}`);
 			} else {
 				this.log(`[Update] All packages up to date`);
 			}
@@ -288,6 +299,23 @@ export class UpdateChecker {
 			}
 			for (const t of mismatched) this.log(`[Update] ${t.name} re-extracted to ${t.version}`);
 		}
+		await this.repairPlatformPackages();
+	}
+
+	/** The per-platform package holding the runtime can be left out by npm (and dropped
+	 *  from the lockfile), leaving Portal without a runtime. Reinstalling the SDK at its
+	 *  installed version restores it. */
+	private async repairPlatformPackages(): Promise<void> {
+		let problems = runtimeInstallProblems();
+		if (problems.length === 0) return;
+		this.log(`[Update] ${problems.join('; ')} — reinstalling`);
+		const sdk = installedSdkPackage();
+		const version = getInstalledVersion(sdk);
+		await runNpmInstall(version ? `${sdk}@${version}` : '', this.log);
+		process.title = 'Copilot Portal';
+		problems = runtimeInstallProblems();
+		if (problems.length > 0) throw new Error(`Copilot packages are incomplete after reinstall: ${problems.join('; ')}`);
+		this.log(`[Update] Copilot platform packages restored`);
 	}
 
 	/** Rebuild server + UI if a build script exists (release packages ship pre-built → skipped). */
@@ -405,6 +433,7 @@ export class UpdateChecker {
 			try {
 				this.log(`[Update] Reconciling dependencies for v${this.portal.latest}...`);
 				await runNpmInstall('', this.log);
+				await this.repairPlatformPackages();
 				process.title = 'Copilot Portal';
 				this.log(`[Update] Dependencies reconciled`);
 				this.stampDepsVersion();
@@ -473,6 +502,7 @@ export class UpdateChecker {
 				try {
 					this.log(`[Update] Reconciling dependencies for v${this.portal?.latest ?? ''}...`);
 					await runNpmInstall('', this.log);
+					await this.repairPlatformPackages();
 					process.title = 'Copilot Portal';
 					this.log(`[Update] Dependencies reconciled`);
 				} catch (e) {
@@ -544,6 +574,13 @@ async function fetchLatestVersion(name: string, log?: (msg: string) => void): Pr
 		.catch((e) => { log?.(`[Update] Configured registry could not resolve ${name}: ${(e as Error).message.split('\n')[0]}`); return null; });
 	if (!latest) log?.(`[Update] Could not resolve ${name} from the configured npm registry; the update check was skipped and nothing was changed.`);
 	return latest;
+}
+
+/** CLI runtime version a given SDK release bundles, from the configured registry. */
+async function fetchBundledCliVersion(sdkVersion: string): Promise<string | null> {
+	return runCommand(`npm view @github/copilot-sdk@${sdkVersion} copilotCliVersion ${NPM_VIEW_FLAGS}`, PROJECT_ROOT)
+		.then(out => out.trim() || null)
+		.catch(() => null);
 }
 
 /** Parse a semver string into its numeric core and pre-release identifiers. */

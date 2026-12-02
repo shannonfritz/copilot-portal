@@ -2,74 +2,63 @@
 
 All notable changes to Copilot Portal are documented here.
 
-## v0.8.7-rc.4 — Model controls, response metadata, tunnel recovery
+## v0.8.7 — Matched Copilot runtime, model controls, tunnel resilience
+
+### 🔗 Copilot runtime and SDK
+- **Matched runtime** — Portal launches the Copilot runtime bundled with its SDK by full path instead of whichever `copilot` comes first on PATH, ending protocol-version mismatches and silent fallback to standalone mode.
+- **Server version checks** — an existing CLI server on port 3848 is verified before Portal attaches; a stale server Portal launched is replaced, and an incompatible one isn't used.
+- **Update-safe on Windows** — the shared CLI server runs from a per-version copy, so in-app updates can replace the SDK while it's running.
+- **Your CLI, your updates** — Portal no longer installs or updates the standalone `@github/copilot` CLI; sign-in and TUI mode use your installed copy, preferring one that matches the runtime.
+- **SDK-only updates** — the updater offers only SDK updates, shown as `Copilot SDK 1.0.34 → 1.0.35 (CLI 1.0.112 → 1.0.113)`; the session tray shows the running CLI and SDK versions.
+- **Self-healing installs** — updates and restarts verify the per-platform runtime package and reinstall it if npm left it out.
+- **Ready for SDK 2** — the updater and launcher recognize `@microsoft/copilot-sdk`, so a later Portal update onto SDK 2 can bring its runtime up cleanly.
+- **SDK API modernization** — `session.setModel()` is replaced by `session.rpc.model.switchTo()`, ask-user types come from the public session configuration, and quota calls use the current signature.
+- **Runtime-first session recovery** — resumes leave transcripts to the CLI's interrupted-work recovery; legacy tool repair runs only after a specific orphaned-tool failure in an owned runtime.
+- **Baseline** — Copilot SDK 1.0.34 with its bundled CLI 1.0.112.
+
+### 🔄 Updates
+- **Configured registry only** — update checks and installs never fall back to public npm, which triggered Windows Security blocks on managed devices.
+- **Works through approved proxies** — Portal's own installs allow npm 12 downloads from a proxy's separate download host (`allow-remote`), and failures name the real cause instead of "unpublished".
+- **In-app Restart reconciles dependencies** — restarts through the launcher run the same version-stamp check and `npm install` as `start-portal.cmd`, so an update finishes on restart.
+
+### 🔌 MCP
+- **Marketplace plugins load natively** — plugin MCP servers are loaded by the CLI's own discovery instead of Portal injecting raw manifests with unresolved `${CLAUDE_PLUGIN_ROOT}` paths.
 
 ### 🤖 Model settings
-- **Independent pickers** — select model, supported reasoning effort, and context tier from a compact single-line row, with tier window sizes and measured session input usage.
-- **Honest defaults and switches** — preserve runtime defaults, show pending changes separately, and require confirmation before context-reducing compaction.
-- **Auto routing** — offer Efficiency, Balance, and Intelligence when Copilot omits discovery metadata, preserve advertised restrictions, and fix switching from Auto back to a named model.
-
-### 💬 Chat and console
-- **Response metadata** — show local `YYYY-Mmm-dd` dates before message times and the actual producing model when recorded, including history and synchronized responses.
-- **Readable streaming output** — follow new shell output unless scrolled up, strip terminal color/control sequences, and keep output rows out of completed tool counts.
-- **Question replay** — restore the history preceding a pending `ask_user` prompt and clear abandoned questions when stopped.
-
-### 🌐 Tunnel and startup
-- **Tunnel recovery** — retry saved auto-start tunnels after startup failures, expose connection/retry status, and offer an upgrade when the service rejects an outdated devtunnel CLI.
-- **Tunnel status dot** — a third status indicator shows stopped, starting, running, retrying, or needs-attention state, with the reason and retry details on hover.
-- **Fewer duplicate tabs** — give existing Portal tabs time to reconnect before opening a new browser tab.
-
-### 🔗 SDK
-- **SDK API modernization** — replace deprecated `session.setModel()` with `session.rpc.model.switchTo()`, derive ask-user types from public session configuration, and update the quota RPC call to its required argument signature.
-- **Compatibility baseline** — pin CLI 1.0.98 and SDK 1.0.22 for reproducible container installs and update session settings, quota, and recovery integration.
-
-## v0.8.7 — CLI watchdog, crash-loop quarantine, tunnel resilience
-
-> Release candidate. Ships the fixes below for validation before a stable v0.8.7.
-
-### 🖥️ CLI process supervision
-- **CLI watchdog** — the launcher now monitors the background `copilot --server` process and relaunches it if it dies. Previously, if the CLI was killed (e.g. by the OS out-of-memory killer while resuming a very large session), port 3848 stayed closed forever and every client looped on "CLI server not available after 15s" with nothing able to recover it.
-- **Crash-loop quarantine** — a session that kills the CLI three times in a row is no longer auto-resumed. It reports a clear reason instead of repeatedly taking down the CLI for every other connected session.
-- **Container-aware heap sizing** — the CLI's `--max-old-space-size` is now capped at 75% of a detected cgroup memory limit instead of a flat 8GB, so a memory-capped container makes V8 collect rather than get SIGKILLed.
-
-### 🌐 Tunnel resilience
-- **Tunnels stay up** — a failed health-check restart no longer clears the user's "tunnel should be running" intent, which previously disabled auto-restart permanently after a single failure.
-- **Crash recovery** — if `devtunnel host` exits on its own, the health check now restarts it. Previously the loop guarded on a live process handle and became a permanent no-op.
-- **Restart backoff and banners** — restarts use exponential backoff (capped at 60s), and the portal now toasts a banner when a tunnel drops, escalating to a warning after repeated failures or when devtunnel is missing/logged out.
-- **devtunnel upgrades** — when the tunnel service rejects an outdated devtunnel CLI, Portal stops the futile retry loop, shows a banner, and offers `[y] Upgrade now` in the console. It upgrades without admin rights (winget, `brew upgrade --cask`, or a direct download on Linux), then restarts the tunnel. `[u] Check Updates` now also reports the devtunnel version.
-- **Tunnel auto-start recovery** — a saved auto-start tunnel now retries after Portal starts or the tunnel drops, including when devtunnel is temporarily missing or logged out. A compact third status dot shows stopped, starting, running, retrying, or needs-attention state; hover for the reason and retry detail.
+- **Independent pickers** — model, reasoning effort, and context tier each have their own menu on one compact row, with tier window sizes and measured session input usage.
+- **Honest defaults** — explicit or advertised defaults are shown as-is; otherwise Default preserves the runtime's choice rather than guessing a level.
+- **Truthful switching** — the picker reflects the applied model, reports queued changes and failures, and confirms before context-reducing compaction.
+- **Auto routing** — offers advertised routing preferences, or the documented Efficiency, Balance, and Intelligence tiers when discovery metadata is absent; switching from Auto back to a named model works.
+- **Settings continuity** — effective settings refresh on connect, model or agent changes, and turn completion; draft settings apply before the first prompt.
 
 ### 💬 Chat
-- **Stopped `ask_user` prompts stay gone** — pressing Stop during a question only dismissed it in the browser; the server kept it pending, so it reappeared after the next reply and answering it went nowhere (the message had to be resent). Abandoned prompts are now cleared on Stop and at turn end.
-- **Echoed tool commands stay readable** — rows in the collapsed "N tools ran" summary now have a `▸ show full` toggle that reveals the tool's full arguments with a copy button, so "run the commands above" stays actionable after the tool card collapses.
+- **Reasoning you can see** — the CLI's complete recorded reasoning replaces streamed text without duplication, survives reloads, and appears before questions asked without explanation, opened automatically.
+- **Response metadata** — message times include the local date, and assistant responses show the model that actually produced them.
+- **Stopped questions stay gone** — pressing Stop during an `ask_user` question clears it on the server, so it no longer reappears or swallows the next answer.
+- **Questions arrive with context** — reconnecting to a turn paused at a question restores the messages and reasoning before it.
+- **Echoed tool commands stay readable** — collapsed tool summaries have a `▸ show full` toggle with a copy button.
 
-### 🔄 Reconnect fidelity
-- **`ask_user` prompts no longer arrive alone** — returning to a backgrounded tab paused at a question showed the prompt but none of the reasoning or agent messages before it. The history replay is now adopted when a turn is paused at an `ask_user`, instead of being rejected as a lagging read.
+### 📝 Rendering and console
+- **Readable streaming output** — shell output follows new lines unless you scroll up, shows six complete lines, strips terminal color codes, and keeps output rows out of tool counts.
+- **Copy code fences** — fenced code blocks get the same copy button as tables.
+- **Windows paths stay literal** — `\t`, `\n`, and `\f` inside Windows paths are no longer decoded as control characters.
 
-### 📝 Rendering
-- **Copy code fences** *(rc.3)* — fenced code blocks now get the same top-right copy button as tables, copying only the rendered code text.
-- **Windows paths stay literal** *(rc.3)* — ask-user/replayed text no longer decodes `\t`, `\n`, or `\f` inside Windows path-looking strings as tabs/newlines/form-feeds, so paths like `C:\tools\new\file.txt` remain intact.
+### 🖥️ CLI process supervision
+- **CLI watchdog** — the launcher relaunches the background CLI server if it dies, instead of leaving every client stuck on "CLI server not available".
+- **Crash-loop quarantine** — a session that kills the CLI three times in a row is no longer auto-resumed, and reports why.
+- **Container-aware heap sizing** — the CLI's heap is capped at 75% of a detected container memory limit instead of a flat 8GB.
 
-### 🔗 SDK
-- **Independent settings pickers** — model, effort, and context have separate menus on one compact row; context tiers show catalog input/output window sizes, with measured input allowance shown separately.
-- **Default settings labels** — explicit or advertised default effort remains authoritative; otherwise Default preserves the runtime's choice rather than assigning a guessed level.
-- **Effort and context controls** — expose supported reasoning levels and context tiers, with confirmation before context-reducing compaction.
-- **Auto-aware settings** — offer advertised routing preferences or the three documented Copilot tiers when discovery metadata is absent; preserve advertised restrictions, distinguish pending preferences, and omit Auto-only parameters when switching to a named model.
-- **Session settings continuity** — refreshes effective settings on connect, model/agent changes, and turn completion; applies draft settings before the first prompt and ignores stale asynchronous reads.
-- **Stable compatibility baseline** — CLI 1.0.98 / SDK 1.0.22 are pinned for container installs; ask-user callback types are derived from the public session configuration and quota calls use the current RPC signature.
-- **Live shell output** — handles append-only `tool.shell_output`, deduplicates chunks and retains a bounded 64K-character tail per active tool, with legacy snapshot support.
-- **Accurate tool counts** — completing a streamed tool no longer turns its output row into an extra unnamed tool in the conversation summary.
-- **Console output layout** — streamed output trims leading blank lines, shows six complete lines, follows new output unless you scroll up, and strips terminal color/control sequences for display.
-- **Message metadata** — timestamps include the local date; assistant responses show their recorded producing model in live output, history, and synchronized replies, without guessing missing attribution.
-- **Truthful model selection** — reflects the applied model rather than an optimistic selection, reports queued changes and failures, and asks before compacting when a switch requires a smaller context window.
-- **Runtime-first session recovery** — normal resumes leave transcripts to the CLI's interrupted-work recovery; legacy tool repair is only attempted after a specific orphaned-tool resume failure in an owned runtime, never before joining a shared session.
-- **CLI + SDK updated** *(rc.3)* — bundled `@github/copilot` bumped to 1.0.86 and `@github/copilot-sdk` to 1.0.14, matching npm latest for the container image.
+### 🌐 Tunnel and startup
+- **Runs the newest devtunnel** — Portal finds every devtunnel copy (PATH and WinGet), runs the newest, and switches after an upgrade or an "outdated" rejection.
+- **Tunnels stay up** — failed restarts keep auto-restart enabled, crashed `devtunnel host` processes are restarted, and retries back off up to 60s with warning banners.
+- **devtunnel upgrades** — when the service rejects an outdated devtunnel, Portal offers `[y] Upgrade now` (winget, brew, or direct download) and restarts the tunnel.
+- **Auto-start recovery and status dot** — saved tunnels retry after startup failures; a third status dot shows stopped, starting, running, retrying, or needs-attention, with details on hover.
+- **Fewer duplicate tabs** — auto-launch waits for existing Portal tabs to reconnect before opening a new one.
 
-### 🔧 Stability
-- **Avoid duplicate startup tabs** — auto-launch waits 15 seconds after readiness and skips opening a browser if a Portal client is already connected; manual `[l]` still opens immediately and cancels the pending auto-launch.
-- **In-app Restart now reconciles dependencies** — the portal's Restart button relaunches through the launcher, bypassing `start-portal.cmd` and its dependency check. The launcher now performs the same version-stamp check and `npm install`, so an update finishes on the restart instead of surfacing a stale-dependency refresh on the next manual launch.
-- **`start-portal.sh` parity** — the shell launcher now uses the same dependency version-stamp drift check as `start-portal.cmd` rather than only checking whether `node_modules` exists.
-- **Container startup fix** *(rc.2)* — the new launcher dependency check is skipped in container mode. The image bakes `node_modules` at build time with `npm ci` and ships no `package-lock.json` or `patch.mjs`, so the check's `npm install` failed on the postinstall hook and crashed the container on boot. A failed refresh elsewhere is now non-fatal too.
+### 🐳 Container
+- **Matched CLI for sign-in** — the image installs the standalone Copilot CLI pinned to the SDK's runtime version, for web sign-in and TUI mode.
+- **Startup fix** — the launcher's dependency check is skipped in container mode, where `node_modules` is baked into the image.
+- **`start-portal.sh` parity** — the shell launcher uses the same dependency version-stamp check as `start-portal.cmd`.
 
 ## v0.8.6 — Newer-CLI compatibility, reconnect fidelity, connection resilience
 

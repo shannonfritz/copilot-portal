@@ -143,13 +143,13 @@ jobs:
           flavor: |
             latest=auto
 
-      # 11. Resolve the bundled CLI/SDK versions from the lockfile so they can be
-      #     stamped into the image as OCI-ish labels (queryable via docker inspect).
-      #     These reflect exactly what `npm ci` installed into the image.
+      # 11. Resolve the bundled runtime/SDK versions so they can be stamped into the
+      #     image as OCI-ish labels (queryable via docker inspect). The CLI version is
+      #     the runtime the SDK bundles (the image's standalone CLI is pinned to it).
       - name: Resolve bundled CLI/SDK versions
         id: deps
         run: |
-          CLI=$(node -p "require('./package-lock.json').packages['node_modules/@github/copilot'].version")
+          CLI=$(node -p "require('./node_modules/@github/copilot-sdk/package.json').copilotCliVersion")
           SDK=$(node -p "require('./package-lock.json').packages['node_modules/@github/copilot-sdk'].version")
           echo "cli=$CLI" >> "$GITHUB_OUTPUT"
           echo "sdk=$SDK" >> "$GITHUB_OUTPUT"

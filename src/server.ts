@@ -12,9 +12,9 @@ import { SessionPool } from './session.js';
 import { NotAuthenticatedError } from './session.js';
 import { isSafeSessionId } from './session.js';
 import { RulesStore } from './rules.js';
-import { UpdateChecker } from './updater.js';
-import { collectVersionInventory, formatVersionInventory } from './versions.js';
-import { cliNodeOptions, cliSpawnEnv } from './cli-env.js';
+import { UpdateChecker, describePackageUpdate } from './updater.js';
+import { collectVersionInventory, formatVersionInventory, sdkVersion } from './versions.js';
+import { copilotCliInstallHint, describeCliRuntime, findCopilotCli, startCliServer, stopListeners } from './cli-runtime.js';
 import type { PortalEvent, PortalInfo } from './session.js';
 import type { TunnelStatus } from './tunnel.js';
 import type { ModelOptions } from './model-settings.js';
@@ -1538,27 +1538,11 @@ export class PortalServer {
 				try {
 					await this.pool.stop();
 					this.broadcastAll({ type: 'cli_status', status: 'disconnected' });
-					// Kill CLI process on port 3848
-					if (process.platform === 'win32') {
-						spawnSync('pwsh', ['-NoProfile', '-Command',
-							'Get-NetTCPConnection -LocalPort 3848 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }'
-						], { stdio: 'ignore', windowsHide: true });
-					} else {
-						try { execSync("kill $(lsof -ti:3848) 2>/dev/null", { stdio: 'ignore' }); } catch { /* no process */ }
-					}
+					// Stop the CLI process on port 3848, then relaunch the bundled runtime
+					stopListeners(3848);
 					// Wait for port to free
 					await new Promise(r => setTimeout(r, 1000));
-					// Relaunch CLI server
-					if (process.platform === 'win32') {
-						const which = spawnSync('where.exe', ['copilot.exe'], { stdio: 'pipe', windowsHide: true });
-						if (which.status === 0) {
-							const copilotPath = which.stdout.toString().trim().split(/\r?\n/)[0];
-							// Raise CLI heap on relaunch too, or the OOM recurs on the next big resume (cli-env.ts).
-							exec(`pwsh -NoProfile -Command "$env:NODE_OPTIONS='${cliNodeOptions()}'; Start-Process -FilePath '${copilotPath}' -ArgumentList '--server','--port','3848' -WindowStyle Hidden"`, { windowsHide: true });
-						}
-					} else {
-						exec('copilot --server --port 3848 &', { env: cliSpawnEnv() });
-					}
+					startCliServer(3848, (m) => this.log(m));
 					// Wait for CLI to start
 					for (let i = 0; i < 30; i++) {
 						const ok = await new Promise<boolean>(resolve => {
@@ -2367,7 +2351,7 @@ export class PortalServer {
 		const status = await this.updater.check();
 		const parts: string[] = [];
 		const updatable = status.packages.filter(p => p.hasUpdate);
-		if (updatable.length > 0) parts.push(...updatable.map(p => `${p.name} ${p.installed} -> ${p.latest}`));
+		if (updatable.length > 0) parts.push(...updatable.map(p => describePackageUpdate(p, '->')));
 		if (status.portal?.hasUpdate) parts.push(`Portal v${status.portal.installed} -> v${status.portal.latest}`);
 		if (parts.length === 0) return { hasUpdates: false, summary: 'All packages up to date' };
 		return { hasUpdates: true, summary: parts.join(', ') };
@@ -2577,15 +2561,20 @@ export class PortalServer {
 		// plaintext reactively (below) if the CLI reports it couldn't save the token.
 		if (CONTAINER_MODE) this.ensurePlaintextTokenStorage();
 
-		const isWin = process.platform === 'win32';
-		const bin = isWin ? 'copilot.cmd' : 'copilot';
-		this.log('[Auth] Starting GitHub device-code sign-in...');
+		// Sign-in needs the full Copilot CLI, which the user installs; Portal doesn't manage it.
+		const cli = findCopilotCli();
+		if (!cli) {
+			this.log('[Auth] Sign-in needs the GitHub Copilot CLI, which was not found');
+			this.setAuthState('needs-auth', `Sign-in needs the GitHub Copilot CLI. Install it (${copilotCliInstallHint()}) and try again, or sign in with \`gh auth login\` and restart Portal.`);
+			return;
+		}
+		this.log(`[Auth] Starting GitHub device-code sign-in with Copilot CLI ${cli.version} (${cli.path})...`);
 
-		const child = spawn(bin, ['login'], {
+		const child = spawn(cli.shell ? `"${cli.path}"` : cli.path, ['login'], {
 			cwd: process.cwd(),
 			env: process.env,
 			stdio: ['ignore', 'pipe', 'pipe'],
-			shell: isWin, // resolve copilot.cmd via PATHEXT on Windows
+			shell: cli.shell, // an npm-global copilot.cmd needs cmd.exe
 			windowsHide: true,
 		});
 		this.authLoginChild = child;
@@ -2716,6 +2705,7 @@ export class PortalServer {
 			const basePrice2 = Math.min(...allModels.filter((m: any) => m.billing?.tokenPrices?.inputPrice > 0).map((m: any) => m.billing.tokenPrices.inputPrice)) || 0;
 			this.portalInfo = {
 				version: status.version,
+				sdkVersion: sdkVersion(),
 				login: auth.login ?? 'unknown',
 				defaultCwd: this.pool.workspaceRootDir,
 				lanUrl: this.getURL(),
@@ -2741,7 +2731,8 @@ export class PortalServer {
 						};
 					}),
 			};
-			this.log(`[Pool] CLI runtime: v${status.version}`);
+			const expectedRuntime = describeCliRuntime()?.version;
+			this.log(`[Pool] CLI runtime: v${status.version}${expectedRuntime && expectedRuntime !== status.version ? ` — Portal's SDK bundles v${expectedRuntime}; restart the CLI server to use it` : ''}`);
 			this.log(`[Mode] ${this.pool.shared ? 'Connected (--server on port 3848)' : 'Standalone (own CLI subprocess)'}`);
 			this.log(`[Pool] Models available: ${this.portalInfo.models.length}`);
 		} catch (e) {
