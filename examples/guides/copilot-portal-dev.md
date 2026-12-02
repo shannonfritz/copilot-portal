@@ -77,7 +77,7 @@ patches/              SDK compatibility patches (if needed)
 Browser (React SPA)
   ↕ WebSocket (portal events)
 Portal Server (Node.js, port 3847)
-  ↕ JSON-RPC via @github/copilot-sdk
+  ↕ JSON-RPC via @microsoft/copilot-sdk
 Copilot CLI (copilot --server --port 3848)
 ```
 

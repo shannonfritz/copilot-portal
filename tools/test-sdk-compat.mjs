@@ -336,7 +336,6 @@ function handle(result = {}) {
 	h.onToolShellOutput({ toolCallId: 'a', sequence: 0, stream: 'stdout', text: 'first\n' });
 	h.onToolShellOutput({ toolCallId: 'a', sequence: 1, stream: 'stderr', text: 'second' });
 	h.onToolShellOutput({ toolCallId: 'a', sequence: 1, text: 'duplicate' });
-	h.onToolExecutionPartialResult({ toolCallId: 'a', partialOutput: 'duplicate legacy snapshot' });
 	assert.equal(events.length, 2);
 	assert.equal(events.at(-1).content, 'first\nsecond');
 	assert.equal(events.at(-1).outputSnapshot, true);
@@ -346,8 +345,6 @@ function handle(result = {}) {
 	h.onToolShellOutput({ toolCallId: 'b', sequence: 0, text: 'x'.repeat(100_000) });
 	assert.equal(events.at(-1).content.length, 64 * 1024);
 	assert.equal(h.shellOutputs.get('a').text, 'first\nsecond');
-	h.onToolExecutionPartialResult({ toolCallId: 'legacy', partialOutput: 'legacy text' });
-	assert.equal(events.at(-1).content, 'legacy text');
 	h.resolveToolImages = () => [];
 	h.onToolExecutionComplete({ toolCallId: 'a', success: true });
 	assert.equal(h.shellOutputs.has('a'), false);
@@ -584,7 +581,7 @@ function handle(result = {}) {
 	let describePackageUpdate;
 	try { ({ describePackageUpdate } = await import(new URL('./updater-test.tmp.mjs', import.meta.url).href)); }
 	finally { (await import('node:fs')).rmSync(updaterBundle, { force: true }); }
-	const sdkUpdate = { name: '@github/copilot-sdk', installed: '1.0.34', latest: '1.0.35', hasUpdate: true, runtime: { installed: '1.0.112', latest: '1.0.113' } };
+	const sdkUpdate = { name: '@microsoft/copilot-sdk', installed: '1.0.34', latest: '1.0.35', hasUpdate: true, runtime: { installed: '1.0.112', latest: '1.0.113' } };
 	assert.equal(describePackageUpdate(sdkUpdate), 'Copilot SDK 1.0.34 → 1.0.35 (CLI 1.0.112 → 1.0.113)');
 	assert.equal(describePackageUpdate({ ...sdkUpdate, runtime: { installed: '1.0.112', latest: '1.0.112' } }), 'Copilot SDK 1.0.34 → 1.0.35', 'No CLI part when the runtime is unchanged');
 	const netstat = [
@@ -645,7 +642,21 @@ for (const shared of [true, false]) {
 	assert.equal(calls[0].allowTranscriptRecovery, true);
 	assert.equal(calls[0].continuePendingWork, false);
 	assert.equal(calls[0].enableConfigDiscovery, true);
+	// SDK 2 nests session options and streams nothing unless asked.
+	assert.equal(calls[0].events?.streaming, true, 'Live message and reasoning streaming must be requested explicitly');
+	assert.equal(typeof calls[0].permissions?.onRequest, 'function');
+	assert.equal(typeof calls[0].interaction?.onUserInputRequest, 'function');
+	assert.deepEqual(calls[0].mcp?.servers, {});
+	for (const legacy of ['onPermissionRequest', 'onUserInputRequest', 'mcpServers']) assert.equal(legacy in calls[0], false, `SDK 1 option ${legacy} must not be sent`);
 	assert.equal((await resumeCase(shared, new Error('connection closed'))).length, 1);
+}
+{
+	const { parseCliUrl } = module.exports;
+	assert.deepEqual(parseCliUrl('localhost:3848'), { host: 'localhost', port: 3848 });
+	assert.deepEqual(parseCliUrl('http://127.0.0.1:3848/'), { host: '127.0.0.1', port: 3848 });
+	assert.deepEqual(parseCliUrl('3848'), { host: 'localhost', port: 3848 });
+	assert.deepEqual(parseCliUrl('[::1]:3848'), { host: '::1', port: 3848 });
+	assert.throws(() => parseCliUrl('localhost'), /Invalid CLI server address/);
 }
 assert.equal((await resumeCase(true, new Error('tool_use missing tool_result'))).length, 1);
 assert.equal((await resumeCase(false, new Error('tool_use missing tool_result')))[1], 'repair');

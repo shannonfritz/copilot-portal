@@ -2,6 +2,17 @@
 
 All notable changes to Copilot Portal are documented here.
 
+## v0.9.0 — Copilot SDK 2
+
+### 🔗 Copilot SDK 2
+- **New SDK** — Portal now runs on `@microsoft/copilot-sdk` 2.0.3 (protocol 4) with its bundled CLI 1.0.116, replacing `@github/copilot-sdk` 1.x.
+- **Crash isolation kept** — standalone mode still spawns the runtime as a separate process instead of SDK 2's default in-process runtime.
+- **Streaming on** — SDK 2 no longer streams by default; Portal opts in so responses, reasoning, and shell output still arrive live.
+- **Same behavior** — sessions, approvals, `ask_user` questions, model settings, MCP servers, and history work as before in both shared and standalone modes.
+- **Updates track the new package** — the updater checks `@microsoft/copilot-sdk` and shows its bundled CLI version.
+- **Install fix-up** — the post-install patch now matches the SDK's `vscode-jsonrpc` version instead of always adding `.js`, which broke SDK 2.
+- **Baseline** — Copilot SDK 2.0.3 with its bundled CLI 1.0.116; the container's standalone CLI is pinned to match.
+
 ## v0.8.7 — Matched Copilot runtime, model controls, tunnel resilience
 
 ### 🔗 Copilot runtime and SDK

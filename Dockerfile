@@ -15,7 +15,7 @@ WORKDIR /app
 
 # Install root deps first for better layer caching.
 # The `postinstall` hook runs patch.mjs, which fixes a broken ESM import in
-# @github/copilot-sdk — so the patched node_modules is produced here.
+# @microsoft/copilot-sdk — so the patched node_modules is produced here.
 COPY package.json package-lock.json patch.mjs ./
 RUN npm ci --no-fund --no-audit
 
@@ -27,13 +27,13 @@ RUN cd webui && npm ci --no-fund --no-audit
 COPY . .
 RUN npm run build
 
-# The Copilot runtime comes with @github/copilot-sdk (its per-platform package,
-# @github/copilot-sdk-<os>-<arch>); npm installs only the one matching the build arch.
+# The Copilot runtime comes with @microsoft/copilot-sdk (its per-platform package,
+# @microsoft/copilot-sdk-<os>-<arch>); npm installs only the one matching the build arch.
 #
 # The standalone Copilot CLI, used for web sign-in (`copilot login`) and TUI mode, is
 # not a Portal dependency. The image provides it, pinned to the runtime version the
 # SDK bundles so the two always match.
-RUN CLI_VERSION="$(node -p "require('./node_modules/@github/copilot-sdk/package.json').copilotCliVersion")" \
+RUN CLI_VERSION="$(node -p "require('./node_modules/@microsoft/copilot-sdk/package.json').copilotCliVersion")" \
  && npm install --prefix /opt/copilot-cli --no-fund --no-audit "@github/copilot@${CLI_VERSION}"
 
 # ---- Stage 2: runtime ----

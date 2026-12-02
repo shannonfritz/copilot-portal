@@ -108,7 +108,7 @@ When a recently published release has a critical bug:
 The dev `package.json` has build tools (esbuild, typescript, vite, etc.) as devDependencies.
 The release `package.dist.json` is a minimal version that becomes `package.json` in the zip:
 
-- Only runtime dependencies (`@github/copilot-sdk`, `ws`, `qrcode`, `patch-package`)
+- Only runtime dependencies (`@microsoft/copilot-sdk`, `ws`, `qrcode`, `patch-package`)
 - `scripts.start` points to `dist/launcher.js`
 - `postinstall` runs `patch-package` to apply SDK compatibility patches
 - No build scripts (release is pre-built)

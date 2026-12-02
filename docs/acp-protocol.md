@@ -72,7 +72,7 @@ The `session/update` notification carries different update types in its `update`
 
 ## ACP vs SDK
 
-Portal currently uses `@github/copilot-sdk` which manages the CLI connection internally. Here's how the two approaches compare:
+Portal currently uses `@microsoft/copilot-sdk` which manages the CLI connection internally. Here's how the two approaches compare:
 
 | Aspect | ACP (direct) | SDK (abstraction) |
 |---|---|---|

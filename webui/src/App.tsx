@@ -6094,7 +6094,7 @@ export default function App() {
 								<span className="flex-1" style={{ color: 'var(--text)' }}>
 									{[
 										portalUpdate ? `Portal v${portalUpdate.installed} → v${portalUpdate.latest}` : '',
-										...updatable.map(p => p.name === '@github/copilot-sdk'
+										...updatable.map(p => p.name.endsWith('/copilot-sdk')
 											? `Copilot SDK ${p.installed} → ${p.latest}${p.runtime?.latest && p.runtime.latest !== p.runtime.installed ? ` (CLI ${p.runtime.installed ?? '?'} → ${p.runtime.latest})` : ''}`
 											: `${p.name.replace('@github/', '')} ${p.installed} → ${p.latest}`),
 									].filter(Boolean).join(', ')}

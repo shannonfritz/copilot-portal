@@ -62,7 +62,7 @@ let appended = 0, skipped = 0;
 for (const e of events.slice(seedK)) {
   // inject an ephemeral delta before each real event (as a live stream would)
   for (const noise of [{ type: 'assistant.message_delta', data: { text: 'x' } },
-                       { type: 'tool.execution_partial_result', data: {} }]) {
+                       { type: 'tool.shell_output', data: {} }]) {
     if (quiet.has(noise.type)) { skipped++; } else { mirror.push(noise); appended++; }
   }
   if (quiet.has(e.type)) { skipped++; continue; }

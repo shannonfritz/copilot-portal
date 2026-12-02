@@ -16,7 +16,7 @@
 //   node tools/resume-timing-harness.mjs <variant> [sessionId]
 //   variant ∈ full | nomcp | noembed | noconfig
 //   sessionId defaults to the largest local session.
-import { CopilotClient } from '@github/copilot-sdk';
+import { CopilotClient } from '@microsoft/copilot-sdk';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';

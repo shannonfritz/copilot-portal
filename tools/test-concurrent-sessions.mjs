@@ -1,6 +1,6 @@
 // test-concurrent-sessions.mjs — Test if two SDK sessions can run turns simultaneously
 // Specifically tests: session A running a tool while session B starts a turn
-import { CopilotClient, approveAll } from '@github/copilot-sdk';
+import { CopilotClient, approveAll } from '@microsoft/copilot-sdk';
 
 const client = new CopilotClient();
 

@@ -1,39 +1,45 @@
-// Applies a one-line fix to @github/copilot-sdk after npm install.
-// The SDK ships with a broken ESM import (missing .js extension) that
-// causes a module-not-found error at runtime on Node 18+.
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+// Normalizes the Copilot SDK's vscode-jsonrpc/node imports after npm install.
+// Older SDK releases (with vscode-jsonrpc 8.x, which has no "exports" map) shipped
+// a bare `vscode-jsonrpc/node` ESM import that fails on Node 18+, so it needs the
+// `.js` extension. Newer vscode-jsonrpc (9+) exports `./node` and rejects
+// `./node.js`. Pick whichever form the installed vscode-jsonrpc supports and
+// rewrite every SDK dist file to match. The SDK was renamed from
+// @github/copilot-sdk to @microsoft/copilot-sdk in v2; handle either.
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'fs';
+import { join } from 'path';
 
-const target = 'node_modules/@github/copilot-sdk/dist/session.js';
-
-if (!existsSync(target)) {
-	console.error('patch: target not found — run npm install first');
+const sdkDist = ['node_modules/@microsoft/copilot-sdk/dist', 'node_modules/@github/copilot-sdk/dist'].find(existsSync);
+if (!sdkDist) {
+	console.error('patch: Copilot SDK not found — run npm install first');
 	process.exit(1);
 }
 
-const src = readFileSync(target, 'utf8');
+const rpcPkgPath = ['node_modules/vscode-jsonrpc/package.json', join(sdkDist, '..', 'node_modules/vscode-jsonrpc/package.json')]
+	.reverse().find(existsSync);
+const rpcExports = rpcPkgPath ? JSON.parse(readFileSync(rpcPkgPath, 'utf8')).exports : undefined;
+const wanted = rpcExports && rpcExports['./node'] ? 'vscode-jsonrpc/node' : 'vscode-jsonrpc/node.js';
 
-// Already correct — nothing to do
-if (src.includes('vscode-jsonrpc/node.js')) {
-	console.log('patch: already applied, nothing to do');
-	process.exit(0);
+const files = [];
+const walk = (dir) => {
+	for (const e of readdirSync(dir, { withFileTypes: true })) {
+		const p = join(dir, e.name);
+		if (e.isDirectory()) walk(p);
+		else if (/\.(m?js)$/.test(e.name)) files.push(p);
+	}
+};
+walk(sdkDist);
+
+const pattern = /(["'])vscode-jsonrpc\/node(?:\.js)?\1/g;
+let changed = 0;
+for (const f of files) {
+	const src = readFileSync(f, 'utf8');
+	const fixed = src.replace(pattern, (_m, q) => `${q}${wanted}${q}`);
+	if (fixed !== src) { writeFileSync(f, fixed); changed++; }
 }
 
-// Fix: vscode-jsonrpc/node (without .js) → vscode-jsonrpc/node.js
-// Use regex to handle any surrounding quote style
-const fixed = src.replace(/vscode-jsonrpc\/node(?!\.js)/g, 'vscode-jsonrpc/node.js');
-
-if (fixed === src) {
-	console.warn('patch: WARNING — pattern not found, skipping (SDK may have changed)');
-	process.exit(0);
-}
-
-writeFileSync(target, fixed);
-
-// Verify the fix actually landed
-const verify = readFileSync(target, 'utf8');
-if (verify.includes('vscode-jsonrpc/node.js') && !verify.match(/vscode-jsonrpc\/node[^.]/)) {
-	console.log('patch: applied successfully');
-} else {
-	console.error('patch: ERROR — file was written but verification failed');
+const bad = files.filter((f) => [...readFileSync(f, 'utf8').matchAll(pattern)].some((m) => m[0].slice(1, -1) !== wanted));
+if (bad.length) {
+	console.error(`patch: ERROR — ${bad.length} file(s) still have the wrong vscode-jsonrpc import`);
 	process.exit(1);
 }
+console.log(changed ? `patch: normalized ${changed} file(s) to '${wanted}'` : `patch: already '${wanted}', nothing to do`);

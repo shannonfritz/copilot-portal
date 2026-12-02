@@ -28,7 +28,7 @@ For an always-on headless/NAS deployment instead, jump to [Run in a container](#
 
 ### Which Copilot runtime and DevTunnel Portal uses
 
-Portal runs the Copilot runtime bundled with its SDK (`@github/copilot-sdk-<platform>`), launched by full path, so the runtime always matches the SDK. It never uses whichever `copilot` comes first on PATH (VS Code's shim, a WinGet/Store install, an npm global), which caused protocol-version mismatches. Set `COPILOT_CLI_PATH` to deliberately use a different runtime. On Windows the shared CLI server runs from a copy in `.cli-runtime\` so in-app updates can replace the SDK while it's running; the first start after an SDK update makes that copy and can take a minute.
+Portal runs the Copilot runtime bundled with its SDK (`@microsoft/copilot-sdk-<platform>`), launched by full path, so the runtime always matches the SDK. It never uses whichever `copilot` comes first on PATH (VS Code's shim, a WinGet/Store install, an npm global), which caused protocol-version mismatches. Set `COPILOT_CLI_PATH` to deliberately use a different runtime. On Windows the shared CLI server runs from a copy in `.cli-runtime\` so in-app updates can replace the SDK while it's running; the first start after an SDK update makes that copy and can take a minute.
 
 If a CLI server is already listening on port 3848, Portal checks its version first. It replaces a stale server that Portal itself launched, attaches to a compatible external one (logging any version difference), and uses standalone mode instead of attaching to an incompatible one. Updates and dependency refreshes verify that the per-platform package holding the runtime is present and reinstall it if npm left it out.
 
@@ -92,7 +92,7 @@ Marketplace MCP plugins are loaded by the CLI's native configuration discovery, 
 
 ## Model settings
 
-The current compatibility baseline is Copilot SDK 1.0.34, whose bundled runtime is CLI 1.0.112. The dependency lockfile pins it for container builds; an already-running external CLI must be updated and restarted separately.
+The current compatibility baseline is Copilot SDK 2.0.3 (`@microsoft/copilot-sdk`), whose bundled runtime is CLI 1.0.116. The dependency lockfile pins it for container builds; an already-running external CLI must be updated and restarted separately.
 
 Message timestamps use local date and time (`YYYY-Mmm-dd` followed by your locale's time format). Assistant responses also show the producing model identifier when the CLI records it on that message, including in history and synchronized replies. Missing model attribution is omitted rather than inferred from the session's current selection or Auto setting.
 

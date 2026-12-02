@@ -13,7 +13,7 @@ See also:
 React SPA (browser)
   ↕ WebSocket (custom portal events)
 Portal Server (Node.js)
-  ↕ Named Pipes / JSON-RPC (via @github/copilot-sdk)
+  ↕ Named Pipes / JSON-RPC (via @microsoft/copilot-sdk)
 Copilot CLI
 ```
 

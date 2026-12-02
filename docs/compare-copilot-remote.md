@@ -65,7 +65,7 @@ Copilot CLI / Claude Code (multiple instances)
 Browser (React PWA)
   ↕ WebSocket
 Portal Server (Node.js)
-  ↕ SDK JSON-RPC (@github/copilot-sdk)
+  ↕ SDK JSON-RPC (@microsoft/copilot-sdk)
 Copilot CLI (single headless instance)
 ```
 
@@ -77,7 +77,7 @@ Copilot CLI (single headless instance)
 
 ### Protocol
 - **Copilot Remote** uses ACP directly — spawns `copilot --acp` processes and manages the raw protocol. This gives terminal-level control.
-- **Portal** uses the SDK — `@github/copilot-sdk` manages the connection. This provides higher-level abstractions but less raw control.
+- **Portal** uses the SDK — `@microsoft/copilot-sdk` manages the connection. This provides higher-level abstractions but less raw control.
 
 ### Terminal vs Chat
 - **Copilot Remote** is terminal-first. Their `TerminalView` component is the project's center of gravity, with significant engineering in xterm.js scroll stabilization, PTY flow control, and tile rendering. They also have a chat view with markdown message bubbles, but the terminal experience is the primary interface.

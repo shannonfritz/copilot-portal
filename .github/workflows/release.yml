@@ -78,7 +78,7 @@ jobs:
           node-version: "24"
 
       # 4. Install deps. Root install runs postinstall (patch.mjs, which fixes the
-      #    @github/copilot-sdk ESM import). The web UI has its own lockfile.
+      #    Copilot SDK ESM import). The web UI has its own lockfile.
       - name: Install dependencies
         run: |
           npm ci --no-fund --no-audit
@@ -149,8 +149,8 @@ jobs:
       - name: Resolve bundled CLI/SDK versions
         id: deps
         run: |
-          CLI=$(node -p "require('./node_modules/@github/copilot-sdk/package.json').copilotCliVersion")
-          SDK=$(node -p "require('./package-lock.json').packages['node_modules/@github/copilot-sdk'].version")
+          CLI=$(node -p "require('./node_modules/@microsoft/copilot-sdk/package.json').copilotCliVersion")
+          SDK=$(node -p "require('./package-lock.json').packages['node_modules/@microsoft/copilot-sdk'].version")
           echo "cli=$CLI" >> "$GITHUB_OUTPUT"
           echo "sdk=$SDK" >> "$GITHUB_OUTPUT"
 

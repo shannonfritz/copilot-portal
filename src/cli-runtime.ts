@@ -5,7 +5,7 @@
  * WinGet/Store install, an old npm global...). That binary was unrelated to the
  * SDK Portal ships, so a mismatched runtime caused "SDK protocol version mismatch"
  * errors, and a broken shim silently forced standalone mode. The SDK now ships
- * its own runtime (`@github/copilot-sdk-<platform>`), matched to that SDK, so
+ * its own runtime (`@microsoft/copilot-sdk-<platform>`), matched to that SDK, so
  * Portal launches exactly that one by full path. `COPILOT_CLI_PATH` (the SDK's own
  * override) still selects a different runtime deliberately.
  *
@@ -59,7 +59,7 @@ const SDK_PACKAGES = ['@microsoft/copilot-sdk', '@github/copilot-sdk'] as const;
 
 /** The installed SDK package name (defaults to the one this Portal was built with). */
 export function installedSdkPackage(): string {
-	return SDK_PACKAGES.find(name => fs.existsSync(path.join(NODE_MODULES, ...name.split('/'), 'package.json'))) ?? '@github/copilot-sdk';
+	return SDK_PACKAGES.find(name => fs.existsSync(path.join(NODE_MODULES, ...name.split('/'), 'package.json'))) ?? '@microsoft/copilot-sdk';
 }
 
 /** CLI version the installed SDK was built against (and whose runtime it bundles). */
@@ -215,18 +215,12 @@ export function stopListeners(port: number): void {
 	}
 }
 
-/** Report on a running runtime server, verifying protocol compatibility via the installed SDK. */
+/** Report on a running runtime server, verifying protocol compatibility via the SDK. */
 export async function probeCliServer(port: number): Promise<{ ok: true; version: string | null; protocolVersion: number | null } | { ok: false; error: string }> {
 	let client: { start(): Promise<void>; getStatus(): Promise<unknown>; stop(): Promise<unknown> };
 	try {
-		if (installedSdkPackage() === '@microsoft/copilot-sdk') {
-			// SDK 2: attached TCP takes host and port, and a client mode is required.
-			const sdk = await import('@microsoft/copilot-sdk' as string);
-			client = new sdk.CopilotClient({ mode: 'coding-agent', runtime: sdk.RuntimeConnection.forTcp('localhost', port) });
-		} else {
-			const sdk = await import('@github/copilot-sdk');
-			client = new sdk.CopilotClient({ connection: sdk.RuntimeConnection.forUri(`localhost:${port}`) });
-		}
+		const sdk = await import('@microsoft/copilot-sdk');
+		client = new sdk.CopilotClient({ mode: 'coding-agent', runtime: sdk.RuntimeConnection.forTcp('localhost', port) });
 	} catch (e) {
 		return { ok: false, error: `could not load the Copilot SDK: ${String((e as Error)?.message ?? e).split('\n')[0]}` };
 	}

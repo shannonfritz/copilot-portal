@@ -40,11 +40,11 @@ export interface UpdateStatus {
 }
 
 /** Packages to monitor for updates */
-const TRACKED_PACKAGES = ['@github/copilot-sdk'] as const;
+const TRACKED_PACKAGES = ['@microsoft/copilot-sdk'] as const;
 
 /** One update as shown to users, e.g. "Copilot SDK 1.0.34 → 1.0.35 (CLI 1.0.112 → 1.0.113)". */
 export function describePackageUpdate(p: PackageUpdate, arrow = '→'): string {
-	if (p.name !== '@github/copilot-sdk') return `${p.name} ${p.installed} ${arrow} ${p.latest}`;
+	if (!p.name.endsWith('/copilot-sdk')) return `${p.name} ${p.installed} ${arrow} ${p.latest}`;
 	const cli = p.runtime?.latest && p.runtime.latest !== p.runtime.installed ? ` (CLI ${p.runtime.installed ?? '?'} ${arrow} ${p.runtime.latest})` : '';
 	return `Copilot SDK ${p.installed} ${arrow} ${p.latest}${cli}`;
 }
@@ -179,7 +179,7 @@ export class UpdateChecker {
 			}
 			// The Copilot runtime comes with the SDK, so the SDK is the only Copilot update.
 			// The standalone Copilot CLI (sign-in, TUI mode) is installed and updated by the user.
-			const sdk = results.find(p => p.name === '@github/copilot-sdk');
+			const sdk = results.find(p => p.name.endsWith('/copilot-sdk'));
 			const runtimeNow = describeCliRuntime()?.version;
 			const runtimeNext = sdk?.hasUpdate ? await fetchBundledCliVersion(sdk.latest) : null;
 			if (sdk) sdk.runtime = { installed: runtimeNow ?? null, latest: sdk.hasUpdate ? runtimeNext : runtimeNow ?? null };
@@ -225,7 +225,7 @@ export class UpdateChecker {
 			// noise). The startup [Versions] line is a one-shot boot snapshot and the
 			// only readout in container mode; these complement it per-check.
 			for (const p of results) {
-				this.log(p.name === '@github/copilot-sdk'
+				this.log(p.name.endsWith('/copilot-sdk')
 					? `[Version] Copilot SDK ${p.installed}${runtimeNow ? ` (CLI ${runtimeNow})` : ''}`
 					: `[Version] ${p.name} ${p.installed} (package)`);
 			}
@@ -578,7 +578,7 @@ async function fetchLatestVersion(name: string, log?: (msg: string) => void): Pr
 
 /** CLI runtime version a given SDK release bundles, from the configured registry. */
 async function fetchBundledCliVersion(sdkVersion: string): Promise<string | null> {
-	return runCommand(`npm view @github/copilot-sdk@${sdkVersion} copilotCliVersion ${NPM_VIEW_FLAGS}`, PROJECT_ROOT)
+	return runCommand(`npm view @microsoft/copilot-sdk@${sdkVersion} copilotCliVersion ${NPM_VIEW_FLAGS}`, PROJECT_ROOT)
 		.then(out => out.trim() || null)
 		.catch(() => null);
 }

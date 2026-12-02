@@ -1,8 +1,8 @@
-import { CopilotClient, RuntimeConnection, approveAll } from '@github/copilot-sdk';
+import { CopilotClient, RuntimeConnection, approveAll } from '@microsoft/copilot-sdk';
 import { cliNodeOptions, cliSpawnEnv } from './cli-env.js';
 import { readTailEvents, countMessageLines, readAllEvents } from './tail-events.js';
 import type { TailReadResult } from './tail-events.js';
-import type { CopilotSession } from '@github/copilot-sdk';
+import type { CopilotSession } from '@microsoft/copilot-sdk';
 import type { AutoRouting, ModelChoice, ModelOptions, ModelSettings } from './model-settings.js';
 import { parseModelOptions } from './model-settings.js';
 import type {
@@ -10,11 +10,11 @@ import type {
 	SessionContext,
 	PermissionRequest,
 	PermissionRequestResult,
-	SessionConfig,
-	ResumeSessionConfig,
-} from '@github/copilot-sdk';
+	CreateSessionOptions,
+	ResumeSessionOptions,
+} from '@microsoft/copilot-sdk';
 
-type UserInputHandler = NonNullable<SessionConfig['onUserInputRequest']>;
+type UserInputHandler = NonNullable<NonNullable<CreateSessionOptions['interaction']>['onUserInputRequest']>;
 type UserInputRequest = Parameters<UserInputHandler>[0];
 type UserInputResponse = Awaited<ReturnType<UserInputHandler>>;
 
@@ -29,38 +29,45 @@ function getSessionEvents(session: CopilotSession, log?: (msg: string) => void):
 	return useNew ? (session as any).getEvents() : (session as any).getMessages();
 }
 
-// SDK connection modes:
-//   - Default: new CopilotClient() spawns/owns its own CLI (desktop zip).
-//   - Connected: new CopilotClient({ connection: RuntimeConnection.forUri(cliUrl) })
-//     attaches to an already-running CLI server (used in the container, where the CLI
-//     runs as a sibling process, and by the smoke-test harness).
-//     NOTE: as of SDK 1.0.11 the old untyped `{ cliUrl }` option is silently ignored —
-//     the constructor only reads `options.connection`, so `{ cliUrl }` fell through to
-//     the default stdio transport and tried to resolve a bundled CLI binary
-//     (@github/copilot-<platform>), throwing "Could not resolve a @github/copilot
-//     platform package". forUri() is the supported external-server connection.
+// SDK connection modes (SDK 2 requires an explicit client mode; Portal is a
+// single-user coding assistant, so it uses "coding-agent"):
+//   - Connected: RuntimeConnection.forTcp(host, port) attaches to an already-running
+//     runtime server (the launcher's shared server, the container, the smoke tests).
+//   - Standalone: RuntimeConnection.forSpawnedStdio() — the SDK spawns and owns its
+//     bundled runtime in a child process. SDK 2 defaults to hosting the runtime inside
+//     this process instead, which has no crash isolation: a runtime panic would take
+//     the whole Portal down. Portal keeps the separate process deliberately.
 function createClient(cliUrl?: string, log?: (msg: string) => void): CopilotClient {
 	// Raise the spawned CLI's V8 heap so resuming a very large session doesn't
 	// OOM-crash it (see cli-env.ts). We do this TWO ways, belt-and-suspenders:
 	//   1. Set process.env.NODE_OPTIONS — covers any child that inherits our env.
-	//   2. Pass `env` EXPLICITLY to the SDK so the CLI it spawns (standalone
-	//      `--stdio` mode) is GUARANTEED the larger heap, independent of when the
-	//      SDK actually spawns relative to our process.env mutation.
+	//   2. Pass `env` EXPLICITLY on the spawned connection so the runtime the SDK
+	//      starts is GUARANTEED the larger heap, independent of when the SDK
+	//      actually spawns relative to our process.env mutation.
 	// Why explicit env matters: on 2026-07-13 a standalone CLI still OOM-crashed
 	// at the ~2.2GB V8 default despite (1) — the raised heap never reached that
-	// SDK-spawned subprocess. Passing env directly removes that ambiguity. The
-	// SDK resolves its spawn env as `options.env ?? process.env`, so this wins.
+	// SDK-spawned subprocess. A supplied env replaces (not merges) the child's, so
+	// cliSpawnEnv() starts from process.env.
 	process.env.NODE_OPTIONS = cliNodeOptions();
 	if (cliUrl) {
-		// Connected/shared: attaches to an already-running CLI server (the launcher
-		// spawned `copilot --server` with its own raised heap). No CLI is spawned
-		// here, so the heap env is irrelevant on this path.
+		// Connected/shared: attaches to an already-running runtime server (the launcher
+		// started it with its own raised heap). No runtime is spawned here.
 		log?.(`[SDK] Creating client with cliUrl: ${cliUrl}`);
-		return new CopilotClient({ connection: RuntimeConnection.forUri(cliUrl) });
+		const { host, port } = parseCliUrl(cliUrl);
+		return new CopilotClient({ mode: 'coding-agent', runtime: RuntimeConnection.forTcp(host, port) });
 	}
-	// Standalone: the SDK spawns and OWNS the CLI subprocess. Passing env
-	// explicitly ensures NODE_OPTIONS (with --max-old-space-size) reaches it.
-	return new CopilotClient({ env: cliSpawnEnv() } as any);
+	return new CopilotClient({ mode: 'coding-agent', runtime: RuntimeConnection.forSpawnedStdio({ env: cliSpawnEnv() }) });
+}
+
+/** "localhost:3848", "http://127.0.0.1:3848" or "3848" → host and port (SDK 2 attaches by host and port). */
+export function parseCliUrl(cliUrl: string): { host: string; port: number } {
+	const trimmed = cliUrl.trim().replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '');
+	const m = trimmed.match(/^(?:\[([^\]]+)\]|([^:]*))(?::(\d+))?$/);
+	const portText = m?.[3] ?? (/^\d+$/.test(trimmed) ? trimmed : undefined);
+	const port = Number(portText);
+	if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Invalid CLI server address: ${cliUrl}`);
+	const host = (/^\d+$/.test(trimmed) ? '' : m?.[1] ?? m?.[2]) || 'localhost';
+	return { host, port };
 }
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -2197,13 +2204,6 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		this.broadcast({ type: 'tool_call', toolCallId: d.toolCallId, content: text, outputSnapshot: true, ...this.agentTag() });
 	}
 
-	private onToolExecutionPartialResult(data: unknown): void {
-		const d = data as { toolCallId?: string; partialOutput?: string; output?: string };
-		// New runtimes may emit both formats. Prefer their append-only stream.
-		if (d.toolCallId && this.shellOutputs.has(d.toolCallId)) return;
-		const text = d.partialOutput ?? d.output;
-		if (text) this.broadcast({ type: 'tool_call', toolCallId: d.toolCallId, content: text.slice(-64 * 1024), outputSnapshot: true });
-	}
 
 	private onSessionResume(data: unknown): void {
 		this.log('[Session] session.resume — connection re-established');
@@ -2709,7 +2709,6 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		'assistant.tool_call_delta',
 		'assistant.usage',
 		'pending_messages.modified',
-		'tool.execution_partial_result',
 		'tool.shell_output',
 		'session.background_tasks_changed',
 		// Handler-less, high-frequency: the CLI fires this several times per connect as
@@ -2733,7 +2732,6 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 		'session.binary_asset':             (d) => this.onBinaryAsset(d),
 		'subagent.started':                 (d) => this.onSubagentStarted(d),
 		'subagent.failed':                  (d) => this.onSubagentFailed(d),
-		'tool.execution_partial_result':    (d) => this.onToolExecutionPartialResult(d),
 		'tool.shell_output':                (d) => this.onToolShellOutput(d),
 		'session.resume':                   (d) => this.onSessionResume(d),
 		'session.start':                    (d) => this.onSessionStart(d),
@@ -2781,7 +2779,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			//    turn_start/turn_end and committed via assistant.message. assistant.tool_call_delta
 			//    streams a tool call's arguments token-by-token (no handler; the finished call is
 			//    reconstructed from tool.execution_start/complete), so it's the same low-signal class.
-			//  - tool.execution_partial_result: per-chunk streaming output, bracketed by the
+			//  - tool.shell_output: per-chunk streaming output, bracketed by the
 			//    tool's execution_start/execution_complete log lines.
 			//  - session.background_tasks_changed: the CLI's internal async-task tracker; has
 			//    NO handler and fires constantly — pure noise for triage.
@@ -3092,10 +3090,11 @@ export class SessionPool {
 		const newSession = await this.client.resumeSession(sessionId, {
 			workingDirectory: newCwd,
 			enableConfigDiscovery: true,
-			mcpServers: this.loadMcpServers(),
 			model,
-			onPermissionRequest: (req: PermissionRequest) => handle.handlePermissionRequest(req),
-			onUserInputRequest: (req: UserInputRequest) => handle.handleUserInputRequest(req),
+			mcp: { servers: this.loadMcpServers() },
+			events: { streaming: true },
+			permissions: { onRequest: (req: PermissionRequest) => handle.handlePermissionRequest(req) },
+			interaction: { onUserInputRequest: (req: UserInputRequest) => handle.handleUserInputRequest(req) },
 		});
 		handle.replaceSession(newSession);
 		this.log(`[Pool] CWD changed for ${sessionId.slice(0, 8)}`);
@@ -3386,14 +3385,16 @@ export class SessionPool {
 			this.log(`[Pool] Resuming ${sessionId.slice(0, 8)} — connecting ${mcpNames.length} MCP server(s): ${mcpNames.join(', ')}…`);
 		}
 		let handle!: SessionHandle;
-		const resumeConfig: ResumeSessionConfig = {
+		const resumeConfig: ResumeSessionOptions = {
 			workingDirectory: sessionCwd,
 			enableConfigDiscovery: true,
-			mcpServers,
 			allowTranscriptRecovery: true,
 			continuePendingWork: false,
-			onPermissionRequest: (req) => handle.handlePermissionRequest(req),
-			onUserInputRequest: (req) => handle.handleUserInputRequest(req),
+			mcp: { servers: mcpServers },
+			// SDK 2 streams nothing unless asked; Portal shows messages and reasoning live.
+			events: { streaming: true },
+			permissions: { onRequest: (req) => handle.handlePermissionRequest(req) },
+			interaction: { onUserInputRequest: (req) => handle.handleUserInputRequest(req) },
 		};
 		let session: CopilotSession;
 		try {
@@ -3413,10 +3414,11 @@ export class SessionPool {
 			(id, model) => this.client.resumeSession(id, {
 				workingDirectory: sessionCwd,
 				enableConfigDiscovery: true,
-				mcpServers: this.loadMcpServers(),
 				model: model ?? handle.currentModel ?? undefined,
-				onPermissionRequest: (req) => handle.handlePermissionRequest(req),
-				onUserInputRequest: (req) => handle.handleUserInputRequest(req),
+				mcp: { servers: this.loadMcpServers() },
+				events: { streaming: true },
+				permissions: { onRequest: (req) => handle.handlePermissionRequest(req) },
+				interaction: { onUserInputRequest: (req) => handle.handleUserInputRequest(req) },
 			}),
 			async () => {
 				const sessions = await this.client.listSessions();
@@ -3537,9 +3539,10 @@ export class SessionPool {
 			session = await this.client.createSession({
 				workingDirectory: cwd,
 				enableConfigDiscovery: true,
-				mcpServers: this.loadMcpServers(),
-				onPermissionRequest: (req) => handle.handlePermissionRequest(req),
-				onUserInputRequest: (req) => handle.handleUserInputRequest(req),
+				mcp: { servers: this.loadMcpServers() },
+				events: { streaming: true },
+				permissions: { onRequest: (req) => handle.handlePermissionRequest(req) },
+				interaction: { onUserInputRequest: (req) => handle.handleUserInputRequest(req) },
 			});
 		} catch (e) {
 			// Don't leave an empty auto-created folder behind if session creation failed.
