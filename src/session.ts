@@ -2792,7 +2792,11 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 					const tools = (event.data as any).tools;
 					if (Array.isArray(tools)) extra = ` (${tools.length} tools: ${tools.slice(0, 5).map((t: any) => t.name ?? t).join(', ')}${tools.length > 5 ? '…' : ''})`;
 				} else if (event.type === 'session.mcp_servers_loaded' && event.data) {
-					extra = ` ${JSON.stringify(event.data)}`;
+					// Name + status only: the payload carries each server's full instructions text.
+					const servers = (event.data as { servers?: Array<{ name?: string; status?: string; error?: string }> }).servers;
+					extra = Array.isArray(servers)
+						? ` ${servers.map(s => `${s.name}:${s.status}${s.error ? ` (${s.error.split('\n')[0].slice(0, 160)})` : ''}`).join(', ')}`
+						: '';
 				}
 				this.log(`[Session] [Event] ${event.type}${extra}`);
 			}
