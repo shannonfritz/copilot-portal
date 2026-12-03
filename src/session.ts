@@ -1172,7 +1172,7 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 					if (tcId) toolMeta.set(tcId, item);
 				}
 			} else if (e.type === 'tool.execution_complete') {
-				const d = raw.data as { toolCallId?: string; result?: { content?: string; binaryResultsForLlm?: Array<{ assetId?: string }> } };
+				const d = raw.data as { toolCallId?: string; result?: { content?: string; binaryResultsForLlm?: Array<{ assetId?: string; type?: string; data?: string; mimeType?: string }> } };
 				if (d.toolCallId && askUserToolIds.has(d.toolCallId)) {
 					const answer = d.result?.content ?? '';
 					const choices = askUserChoices.get(d.toolCallId);
@@ -1182,11 +1182,16 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 					askUserChoices.delete(d.toolCallId);
 					askUserQuestions.delete(d.toolCallId);
 				}
-				// Resolve any content-addressed images this tool produced (built-in or MCP).
+				// Resolve any images this tool produced (built-in or MCP). Older runtimes return the
+				// bytes as separate session.binary_asset events referenced by assetId; SDK 2's
+				// getEvents() omits those and inlines the bytes on the result instead.
 				const br = d.result?.binaryResultsForLlm;
 				if (Array.isArray(br)) {
 					for (const b of br) {
-						const src = b?.assetId ? assetMap.get(b.assetId) : undefined;
+						const inline = b?.type === 'image' && typeof b.data === 'string' && b.data.length > 0 && b.data.length <= SessionHandle.MAX_TOOL_IMAGE_B64
+							? `data:${b.mimeType || 'image/png'};base64,${b.data}`
+							: undefined;
+						const src = (b?.assetId ? assetMap.get(b.assetId) : undefined) ?? inline;
 						if (src && roundImages.length < SessionHandle.MAX_TOOL_IMAGES) {
 							// Pair the image with the tool that produced it and mark that tool
 							// as image-producing so flushRound omits it from the round's pill.

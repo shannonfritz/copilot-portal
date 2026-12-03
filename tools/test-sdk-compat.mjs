@@ -322,6 +322,19 @@ function handle(result = {}) {
 		{ type: 'user.message', data: { content: 'Hi' } },
 		{ type: 'assistant.message', data: { content: '', toolRequests: [{ name: 'ask_user', toolCallId: 'q2' }] } },
 	], undefined, false).filter(e => e.type === 'idle').length, 0, 'Text-less messages without reasoning still emit nothing');
+	const imageTurn = (complete, extra = []) => SessionHandle.buildHistoryEvents([
+		{ type: 'user.message', data: { content: 'Look at it' } },
+		{ type: 'assistant.message', data: { content: 'Viewing.', toolRequests: [{ name: 'view', toolCallId: 'v1' }] } },
+		...extra,
+		{ type: 'tool.execution_start', data: { toolName: 'view', toolCallId: 'v1', arguments: { path: 'C:\\shot.jpg' } } },
+		{ type: 'tool.execution_complete', data: { toolCallId: 'v1', success: true, result: complete } },
+		{ type: 'assistant.message', data: { content: 'Done.' } },
+	], undefined, false).filter(e => e.type === 'history_image').map(e => e.images[0]);
+	assert.deepEqual(imageTurn({ content: 'Viewed image', binaryResultsForLlm: [{ type: 'image', data: 'QUJD', mimeType: 'image/jpeg' }] }),
+		['data:image/jpeg;base64,QUJD'], 'SDK 2 getEvents() inlines tool image bytes; reload must render them');
+	assert.deepEqual(imageTurn({ content: 'Viewed image', binaryResultsForLlm: [{ type: 'image', assetId: 'sha256:x', mimeType: 'image/png' }] },
+		[{ type: 'session.binary_asset', data: { assetId: 'sha256:x', mimeType: 'image/png', data: 'WFla' } }]),
+		['data:image/png;base64,WFla'], 'Older runtimes reference a separate binary_asset by id');
 }
 
 {
