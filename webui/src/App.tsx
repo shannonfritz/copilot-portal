@@ -6,6 +6,7 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import type { ComponentProps } from 'react';
+import { ImageLightbox } from './ImageLightbox';
 import { BUILTIN_PRESETS, deriveTheme, applyTheme, clearThemeOverrides, isDark, generateRandomPalette } from './theme';
 
 function CopyableTable({ children }: { children: React.ReactNode }) {
@@ -2012,7 +2013,6 @@ export default function App() {
 	const [input, setInput] = useState('');
 	const [pendingImages, setPendingImages] = useState<Array<{ data: string; mimeType: string; name: string }>>([]);
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);
-	const [lightboxDims, setLightboxDims] = useState<{ w: number; h: number } | null>(null);
 	const [isDraggingImage, setIsDraggingImage] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	const [isStreaming, setIsStreaming] = useState(false);
@@ -5479,37 +5479,18 @@ export default function App() {
 
 			{/* Image Lightbox */}
 			{lightboxImage && (
-				<div
-					className="fixed inset-0 z-50 flex flex-col items-center justify-center p-4 gap-3"
-					style={{ background: 'rgba(0,0,0,0.85)' }}
-					onClick={() => { setLightboxImage(null); setLightboxDims(null); }}
-				>
-					<img
-						src={lightboxImage}
-						alt="Full size"
-						className="rounded-lg"
-						style={{ maxWidth: '95vw', maxHeight: '85vh', objectFit: 'contain' }}
-						onClick={(e) => e.stopPropagation()}
-						onLoad={(e) => setLightboxDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
-					/>
-					{(() => {
+				<ImageLightbox
+					src={lightboxImage}
+					onClose={() => setLightboxImage(null)}
+					info={(dims) => {
 						const meta = describeDataUrl(lightboxImage);
 						const parts: string[] = [];
-						if (lightboxDims) parts.push(`${lightboxDims.w} × ${lightboxDims.h}`);
+						if (dims) parts.push(`${dims.w} × ${dims.h}`);
 						if (meta.mime) parts.push(meta.mime);
 						if (meta.bytes != null) parts.push(formatBytes(meta.bytes));
-						if (!parts.length) return null;
-						return (
-							<div
-								className="rounded-md px-3 py-1.5 text-xs font-mono"
-								style={{ background: 'rgba(0,0,0,0.6)', color: 'rgba(255,255,255,0.85)', border: '1px solid rgba(255,255,255,0.15)' }}
-								onClick={(e) => e.stopPropagation()}
-							>
-								{parts.join('  ·  ')}
-							</div>
-						);
-					})()}
-				</div>
+						return parts.length ? parts.join('  ·  ') : null;
+					}}
+				/>
 			)}
 
 			{/* MCP confirm dialog */}
@@ -6400,7 +6381,7 @@ export default function App() {
 										)}
 										<div className="flex gap-2 flex-wrap">
 											{msg.images.map((src, i) => (
-												<img key={i} src={src} alt="Image" className="rounded-lg cursor-pointer hover:opacity-80 transition-opacity" style={{ maxHeight: 150, maxWidth: '100%', objectFit: 'contain' }} onClick={() => { setLightboxDims(null); setLightboxImage(src); }} />
+												<img key={i} src={src} alt="Image" className="rounded-lg cursor-pointer hover:opacity-80 transition-opacity" style={{ maxHeight: 150, maxWidth: '100%', objectFit: 'contain' }} onClick={() => setLightboxImage(src)} />
 											))}
 										</div>
 									</div>

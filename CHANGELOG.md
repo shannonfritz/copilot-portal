@@ -18,6 +18,8 @@ All notable changes to Copilot Portal are documented here.
 - **Self-reloading launcher** — the launcher is now a small bootstrapper that reloads Portal's startup logic from disk on every restart, so an update's restart is handled by the newly installed version: dependencies refresh and a mismatched CLI server is replaced without starting Portal again by hand.
 
 ### 💬 Chat
+- **Zoomable images** — the image viewer zooms with the wheel, pinch, or toolbar, pans by dragging, and toggles fit and actual size with a double-click; keyboard shortcuts included.
+- **Tool images survive reloads** — images from tools such as `view` reappear when a session is reloaded; SDK 2 returns their bytes inline instead of as separate events.
 - **Long questions stay usable** — the `ask_user` card fits its content up to half the screen, scrolls its question and choices together with an always-visible scrollbar, and has a grip on its top edge to resize it (double-click to fit).
 
 ### 🐳 Container
@@ -80,6 +82,8 @@ All notable changes to Copilot Portal are documented here.
 - **Self-reloading launcher** — the launcher is now a small bootstrapper that reloads Portal's startup logic from disk on every restart, so an update's restart is handled by the newly installed version: dependencies refresh and a mismatched CLI server is replaced without starting Portal again by hand.
 
 ### 💬 Chat
+- **Zoomable images** — the image viewer zooms with the wheel, pinch, or toolbar, pans by dragging, and toggles fit and actual size with a double-click; keyboard shortcuts included.
+- **Tool images survive reloads** — images from tools such as `view` reappear when a session is reloaded; SDK 2 returns their bytes inline instead of as separate events.
 - **Long questions stay usable** — the `ask_user` card fits its content up to half the screen, scrolls its question and choices together with an always-visible scrollbar, and has a grip on its top edge to resize it (double-click to fit).
 
 ### 🐳 Container
