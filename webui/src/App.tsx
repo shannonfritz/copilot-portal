@@ -5887,10 +5887,11 @@ export default function App() {
 				</div>
 			)}
 
-			{/* Header */}
+			{/* Header — also paints the status-bar band (safe-area top) so iOS shows a solid
+			    bar instead of its scroll-edge blur over the title and buttons. */}
 			<header
 				className="flex items-center justify-between border-b px-4 py-3"
-				style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+				style={{ background: 'var(--surface)', borderColor: 'var(--border)', paddingTop: 'calc(0.75rem + env(safe-area-inset-top))' }}
 			>
 				<div className="flex items-center gap-2.5">
 					<PortalLogo className="size-8" />
