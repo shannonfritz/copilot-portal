@@ -5887,11 +5887,12 @@ export default function App() {
 				</div>
 			)}
 
-			{/* Header — also paints the status-bar band (safe-area top) so iOS shows a solid
-			    bar instead of its scroll-edge blur over the title and buttons. */}
+			{/* Header — sticky so iOS 26+ installed web apps use its colour for the status-bar
+			    strip instead of a scroll-edge blur over the title and buttons (WebKit only
+			    takes that colour from a fixed or sticky, near-full-width, opaque top element). */}
 			<header
-				className="flex items-center justify-between border-b px-4 py-3"
-				style={{ background: 'var(--surface)', borderColor: 'var(--border)', paddingTop: 'calc(0.75rem + env(safe-area-inset-top))' }}
+				className="sticky top-0 z-20 flex items-center justify-between border-b px-4 py-3"
+				style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
 			>
 				<div className="flex items-center gap-2.5">
 					<PortalLogo className="size-8" />
