@@ -277,11 +277,3 @@ body,
 	vertical-align: top;
 	text-align: left;
 }
-
-/* viewport-fit=cover lets the page run under the notch in landscape; keep the app
-   inside the side safe areas (the header handles the top, the composer the bottom). */
-#root {
-	box-sizing: border-box;
-	padding-left: env(safe-area-inset-left);
-	padding-right: env(safe-area-inset-right);
-}
