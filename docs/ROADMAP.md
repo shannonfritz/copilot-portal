@@ -86,6 +86,8 @@ images increases transcript size, memory use, and transfer costs.
 
 - Verify whether SDK/CLI file attachments remain references or are embedded again
   in the CLI's persisted transcript; distinguish Portal improvements from CLI storage
+- Serve images by URL instead of inline `data:` URIs: Portal keeps assets by SHA-256 (the runtime already content-addresses them as `session.binary_asset`) and serves them at a token-protected `/api/assets/<sha256>`; history and live events carry only the URL, and the browser loads and caches lazily. Touches the live and history paths, the lightbox byte readout, and cache limits.
+- Note: the runtime still writes asset bytes into `events.jsonl`, so this shrinks transfer and browser memory, not the session file
 - Consider lightweight history references, thumbnails, and on-demand full-image loading
 - Preserve existing sessions, reconnects, cross-device access, and image portability
 - Revisit image answers to `ask_user`: SDK 1.0.22 accepts text-only answers, so any

@@ -1026,6 +1026,17 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 			if (a.data.length > SessionHandle.MAX_TOOL_IMAGE_B64) continue;
 			assetMap.set(a.assetId, `data:${mime};base64,${a.data}`);
 		}
+		// One image lookup for user attachments and tool results: the bytes are either
+		// inline on the event (older runtimes; SDK 2's getEvents()) or a content-addressed
+		// binary_asset referenced by assetId (what the runtime writes to disk now).
+		const imageSrc = (b: { assetId?: string; data?: string; mimeType?: string } | undefined): string | undefined => {
+			const ref = b?.assetId ? assetMap.get(b.assetId) : undefined;
+			if (ref) return ref;
+			if (typeof b?.data === 'string' && b.data.length > 0 && b.data.length <= SessionHandle.MAX_TOOL_IMAGE_B64) {
+				return `data:${b.mimeType || 'image/png'};base64,${b.data}`;
+			}
+			return undefined;
+		};
 		// Prescan sub-agent display names (keyed by the spawning task tool-call id, which is
 		// the agentId carried on that sub-agent's events) so replayed sub-agent messages can
 		// be labeled with their origin — mirrors the live subagentNames map.
@@ -1128,9 +1139,10 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 				flushRound();
 				const promptAgentId = (raw as { agentId?: string }).agentId;
 				result.push({ type: 'history_user', content: (raw.data as { content?: string })?.content ?? '', timestamp: ts,
-					images: ((raw.data as { attachments?: Array<{ type: string; data: string; mimeType?: string }> })?.attachments ?? [])
-						.filter(a => a.type === 'blob' && a.data)
-						.map(a => `data:${a.mimeType ?? 'image/png'};base64,${a.data}`),
+					images: ((raw.data as { attachments?: Array<{ type: string; data?: string; assetId?: string; mimeType?: string }> })?.attachments ?? [])
+						.filter(a => a.type === 'blob')
+						.map(a => imageSrc(a))
+						.filter((src): src is string => !!src),
 					agentId: promptAgentId,
 					agentName: promptAgentId ? subagentNames.get(promptAgentId) : undefined,
 				});
@@ -1182,16 +1194,11 @@ if (total !== shown) result.push({ type: 'history_meta', total, shown });
 					askUserChoices.delete(d.toolCallId);
 					askUserQuestions.delete(d.toolCallId);
 				}
-				// Resolve any images this tool produced (built-in or MCP). Older runtimes return the
-				// bytes as separate session.binary_asset events referenced by assetId; SDK 2's
-				// getEvents() omits those and inlines the bytes on the result instead.
+				// Resolve any images this tool produced (built-in or MCP).
 				const br = d.result?.binaryResultsForLlm;
 				if (Array.isArray(br)) {
 					for (const b of br) {
-						const inline = b?.type === 'image' && typeof b.data === 'string' && b.data.length > 0 && b.data.length <= SessionHandle.MAX_TOOL_IMAGE_B64
-							? `data:${b.mimeType || 'image/png'};base64,${b.data}`
-							: undefined;
-						const src = (b?.assetId ? assetMap.get(b.assetId) : undefined) ?? inline;
+						const src = b?.type === 'image' ? imageSrc(b) : b?.assetId ? assetMap.get(b.assetId) : undefined;
 						if (src && roundImages.length < SessionHandle.MAX_TOOL_IMAGES) {
 							// Pair the image with the tool that produced it and mark that tool
 							// as image-producing so flushRound omits it from the round's pill.

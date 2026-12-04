@@ -335,6 +335,16 @@ function handle(result = {}) {
 	assert.deepEqual(imageTurn({ content: 'Viewed image', binaryResultsForLlm: [{ type: 'image', assetId: 'sha256:x', mimeType: 'image/png' }] },
 		[{ type: 'session.binary_asset', data: { assetId: 'sha256:x', mimeType: 'image/png', data: 'WFla' } }]),
 		['data:image/png;base64,WFla'], 'Older runtimes reference a separate binary_asset by id');
+	const userImages = (attachments, extra = []) => SessionHandle.buildHistoryEvents([
+		...extra,
+		{ type: 'user.message', data: { content: 'See this', attachments } },
+		{ type: 'assistant.message', data: { content: 'Seen.' } },
+	], undefined, false).find(e => e.type === 'history_user').images;
+	assert.deepEqual(userImages([{ type: 'blob', displayName: 'image.png', mimeType: 'image/png', assetId: 'sha256:u', byteLength: 3 }],
+		[{ type: 'session.binary_asset', data: { assetId: 'sha256:u', mimeType: 'image/png', data: 'VVNS' } }]),
+		['data:image/png;base64,VVNS'], 'Attachments stored on disk by assetId must reload');
+	assert.deepEqual(userImages([{ type: 'blob', mimeType: 'image/jpeg', data: 'SU5M' }]),
+		['data:image/jpeg;base64,SU5M'], 'Inline attachments (older sessions, getEvents) still reload');
 }
 
 {
