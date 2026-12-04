@@ -21,6 +21,7 @@ All notable changes to Copilot Portal are documented here.
 - **Zoomable images** — the image viewer zooms with the wheel, pinch, or toolbar, pans by dragging, and toggles fit and actual size with a double-click; keyboard shortcuts included.
 - **Images survive reloads** — images you attach and images from tools such as `view` reappear when a session is reloaded, whether the runtime stored them inline or as separate assets.
 - **No status-bar blur on iOS 26+** — the installed web app paints the status-bar band with the header colour instead of letting iOS blur over the title and buttons (re-add the Home Screen icon to pick it up).
+- **Copyable quotes** — quotes show as upright text without added quote marks, and have a copy button like code blocks and tables that pastes their contents with formatting intact.
 - **Long questions stay usable** — the `ask_user` card fits its content up to half the screen, scrolls its question and choices together with an always-visible scrollbar, and has a grip on its top edge to resize it (double-click to fit).
 
 ### 🐳 Container
@@ -86,6 +87,7 @@ All notable changes to Copilot Portal are documented here.
 - **Zoomable images** — the image viewer zooms with the wheel, pinch, or toolbar, pans by dragging, and toggles fit and actual size with a double-click; keyboard shortcuts included.
 - **Images survive reloads** — images you attach and images from tools such as `view` reappear when a session is reloaded, whether the runtime stored them inline or as separate assets.
 - **No status-bar blur on iOS 26+** — the installed web app paints the status-bar band with the header colour instead of letting iOS blur over the title and buttons (re-add the Home Screen icon to pick it up).
+- **Copyable quotes** — quotes show as upright text without added quote marks, and have a copy button like code blocks and tables that pastes their contents with formatting intact.
 - **Long questions stay usable** — the `ask_user` card fits its content up to half the screen, scrolls its question and choices together with an always-visible scrollbar, and has a grip on its top edge to resize it (double-click to fit).
 
 ### 🐳 Container

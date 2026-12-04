@@ -62,6 +62,64 @@ function CopyableTable({ children }: { children: React.ReactNode }) {
 	);
 }
 
+function CopyableQuote({ children }: { children: React.ReactNode }) {
+	const quoteRef = useRef<HTMLQuoteElement>(null);
+	const [copied, setCopied] = useState(false);
+	const copyQuote = async () => {
+		const quote = quoteRef.current;
+		if (!quote) return;
+		const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1500); };
+		// Copy the quote's contents (not the quote box) so it pastes as ordinary text,
+		// keeping inline formatting like bold, code, and links.
+		const clone = quote.cloneNode(true) as HTMLElement;
+		clone.querySelectorAll('[data-copy-button]').forEach(b => b.remove());
+		const cleanHtml = clone.innerHTML.replace(/\sstyle="[^"]*"/g, '').replace(/\sclass="[^"]*"/g, '');
+		const plain = quote.innerText.trim();
+		if (navigator.clipboard?.write) {
+			try {
+				await navigator.clipboard.write([new ClipboardItem({
+					'text/html': new Blob([cleanHtml], { type: 'text/html' }),
+					'text/plain': new Blob([plain], { type: 'text/plain' }),
+				})]);
+				done();
+				return;
+			} catch { /* fall through */ }
+		}
+		const el = document.createElement('div');
+		el.contentEditable = 'true';
+		el.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;pointer-events:none;color:#000;background:#fff';
+		el.innerHTML = cleanHtml;
+		document.body.appendChild(el);
+		const range = document.createRange();
+		range.selectNodeContents(el);
+		const sel = window.getSelection();
+		sel?.removeAllRanges();
+		sel?.addRange(range);
+		document.execCommand('copy');
+		sel?.removeAllRanges();
+		document.body.removeChild(el);
+		done();
+	};
+	return (
+		<div style={{ position: 'relative' }}>
+			<blockquote ref={quoteRef} style={{ paddingRight: '2rem' }}>{children}</blockquote>
+			<button
+				type="button"
+				data-copy-button
+				onClick={copyQuote}
+				className="rounded p-0.5 transition-opacity"
+				style={{ position: 'absolute', top: 2, right: 4, opacity: copied ? 0.8 : 0.3, color: 'inherit', lineHeight: 1, padding: '2px' }}
+				title="Copy quote"
+			>
+				{copied
+					? <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 6L9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+					: <svg className="size-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" /></svg>
+				}
+			</button>
+		</div>
+	);
+}
+
 function CopyableCodeBlock({ children }: { children: React.ReactNode }) {
 	const preRef = useRef<HTMLPreElement>(null);
 	const [copied, setCopied] = useState(false);
@@ -104,15 +162,16 @@ function CopyableCodeBlock({ children }: { children: React.ReactNode }) {
 	);
 }
 
-// pre and table need React wrappers for the .code-scroll div — CSS alone can't inject a parent element.
+// pre, table and blockquote need React wrappers to host their copy buttons.
 // p, th, and a need inline styles to unconditionally beat Tailwind Typography's generated rules.
-// Everything else (ul, ol, blockquote, headings, etc.) is handled by styles.css .prose rules.
+// Everything else (ul, ol, headings, etc.) is handled by styles.css .prose rules.
 const mdComponents: ComponentProps<typeof Markdown>['components'] = {
 	p: ({ children }) => (
 		<p style={{ marginTop: '0.6em', marginBottom: '0.6em' }}>{children}</p>
 	),
 	pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
 	table: ({ children }) => <CopyableTable>{children}</CopyableTable>,
+	blockquote: ({ children }) => <CopyableQuote>{children}</CopyableQuote>,
 	th: ({ children }) => (
 		<th style={{ textAlign: 'left', background: 'var(--subtle-bg)', fontWeight: 600, color: 'var(--text-bright)' }}>{children}</th>
 	),

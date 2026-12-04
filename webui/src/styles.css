@@ -190,7 +190,15 @@ body,
 	padding-left: 1em;
 	color: var(--text-muted);
 	margin: 0.5em 0;
-	font-style: italic;
+	/* Upright, unquoted text so what you see matches what you copy (Typography
+	   otherwise adds italics, medium weight, and curly quote marks). */
+	font-style: normal;
+	font-weight: inherit;
+	quotes: none;
+}
+.prose blockquote p::before,
+.prose blockquote p::after {
+	content: none;
 }
 
 /* Links */
